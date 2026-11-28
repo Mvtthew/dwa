@@ -136,19 +136,22 @@ function whom(kind: NudgeKind, roles: readonly string[]): string {
 
 /**
  * The reminder as the session reads it. It says what was noticed and what the other way is,
- * and leaves the decision with the session. `roles` are the roles that exist here.
+ * and leaves the decision with the session. `roles` are the roles that exist here, and `part`
+ * says the session leads a part of the work, not the workspace.
  */
-export function nudgeText(kind: NudgeKind, roles: readonly string[]): string {
+export function nudgeText(kind: NudgeKind, roles: readonly string[], part = false): string {
   const to = whom(kind, roles);
+  const lead = part ? "You lead this part of the work" : "You lead this workspace";
+  const keepFor = part ? "the plan of your part" : "the plan and the user";
   const keep = "This is a reminder, not a refusal: if you are nearly done, carry on.";
   switch (kind) {
     case "reads":
-      return `[dwa] You have read or searched ${NUDGE_AT.reads} times in this turn yourself. You lead this workspace: when there is more to find out, give the question to ${to} with spawn_agent and keep your own context for the plan and the user. ${keep}`;
+      return `[dwa] You have read or searched ${NUDGE_AT.reads} times in this turn yourself. ${lead}: when there is more to find out, give the question to ${to} with spawn_agent and keep your own context for ${keepFor}. ${keep}`;
     case "edits":
-      return `[dwa] You have changed ${NUDGE_AT.edits} files in this turn yourself. You lead this workspace: a change of this size is work for ${to}; hand over the rest with spawn_agent, saying what is already done. ${keep}`;
+      return `[dwa] You have changed ${NUDGE_AT.edits} files in this turn yourself. ${lead}: a change of this size is work for ${to}; hand over the rest with spawn_agent, saying what is already done. ${keep}`;
     case "checks":
-      return `[dwa] You ran a test, build or lint command yourself, and its output is now in your context. You lead this workspace: next time give the run to ${to} with spawn_agent and read only the outcome. ${keep}`;
+      return `[dwa] You ran a test, build or lint command yourself, and its output is now in your context. ${lead}: next time give the run to ${to} with spawn_agent and read only the outcome. ${keep}`;
     case "web":
-      return `[dwa] You have looked things up on the web ${NUDGE_AT.web} times in this turn yourself. You lead this workspace: when there is more to look up, give the question to ${to} with spawn_agent. ${keep}`;
+      return `[dwa] You have looked things up on the web ${NUDGE_AT.web} times in this turn yourself. ${lead}: when there is more to look up, give the question to ${to} with spawn_agent. ${keep}`;
   }
 }

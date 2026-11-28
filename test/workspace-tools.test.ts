@@ -587,6 +587,36 @@ describe("the leader mode switch", () => {
     expect(readFileSync(personal(), "utf8")).toContain("leader = false");
   });
 
+  test("the limits on agents are written to the personal config and hold at once", async () => {
+    await workspace.up();
+    expect(await workspace.capsInfo()).toEqual({
+      subleaders: 3,
+      workers: 4,
+      project: { subleaders: false, workers: false },
+    });
+    expect(await workspace.setCaps({ subleaders: 3, workers: 4 })).toMatchObject({ workers: 4 });
+    expect(existsSync(personal())).toBe(false);
+    await expect(workspace.setCaps({ workers: 0 })).rejects.toThrow("from 1 to 20");
+    await expect(workspace.setCaps({ workers: 2.5 })).rejects.toThrow("from 1 to 20");
+
+    expect(await workspace.setCaps({ workers: 1 })).toMatchObject({ subleaders: 3, workers: 1 });
+    expect(readFileSync(personal(), "utf8")).toBe("[main]\nmax_workers = 1\n");
+    // No session was started again for it, and the next agent is held to the new number.
+    expect(respawns()).toBe(0);
+    await workspace.spawn({ name: "one", role: "explore", task: "x", from: "id-1" });
+    await expect(
+      workspace.spawn({ name: "two", role: "explore", task: "x", from: "id-1" }),
+    ).rejects.toThrow("1 is the most at a time");
+
+    // What the project's file sets is changed there.
+    saveMain({ max_subleaders: 2 }, "test", "project", { projectRoot: dir, env });
+    expect(await workspace.capsInfo()).toMatchObject({
+      subleaders: 2,
+      project: { subleaders: true, workers: false },
+    });
+    await expect(workspace.setCaps({ subleaders: 5 })).rejects.toThrow("[main] max_subleaders = 2");
+  });
+
   test("is refused when the project's config decides", async () => {
     const before = readFileSync(join(dir, ".dwa", "config.toml"), "utf8");
     saveMain({ leader: true }, "test", "project", { projectRoot: dir, env });

@@ -95,6 +95,7 @@ function runInfo(store: Store, run: WorkflowRunRow): WorkflowRunInfo {
     attempt: step.attempt,
     dependsOn: definition.steps[step.stepId]?.depends_on ?? [],
     agent: step.agentId ? store.getAgentName(step.agentId) : null,
+    agentId: step.agentId,
     result: step.result,
     error: step.error,
     needsAttention:
@@ -106,6 +107,7 @@ function runInfo(store: Store, run: WorkflowRunRow): WorkflowRunInfo {
     input: run.input,
     state: run.state,
     startedBy: nameOf(store, run.startedBy),
+    ...(run.startedBy === USER ? {} : { startedById: run.startedBy }),
     createdAt: run.createdAt,
     finishedAt: run.finishedAt,
     steps,
@@ -208,7 +210,18 @@ export class Workflows {
     if (!(await this.deps.workspace.state()).up) {
       throw new WorkspaceError("The workspace is not running. Start it with `dwa up`.");
     }
+    // A run starts agents, which a session that was started and leads nothing does not do.
+    if (byId !== USER && this.deps.workspace.standing(byId) === "worker") {
+      throw new WorkspaceError(
+        "Only the main session and a session that leads a part start a workflow. Do the task yourself, and say what it needs to the session that started you.",
+      );
+    }
     return this.serial(async () => {
+      // Checked here, where runs are stopped too: a session that ended while this waited its
+      // turn would leave a run with nobody to take its outcome.
+      if (byId !== USER && !this.deps.store.getRunning(byId)) {
+        throw new WorkspaceError("The session that asked for this run has ended.");
+      }
       const id = this.deps.store.addWorkflowRun(
         {
           name: definition.name,
@@ -309,28 +322,46 @@ export class Workflows {
     return this.serial(() => this.fail(this.requireOpenStep(runId, stepId), reason));
   }
 
-  /** Stops a run: its agents are stopped and nothing further starts. */
-  cancel(runId: number): Promise<WorkflowRunInfo> {
+  /**
+   * Stops a run: its agents are stopped and nothing further starts. `from` is the session
+   * that asks: one that leads a part stops only the runs it started, and one that was started
+   * and leads nothing stops none.
+   */
+  cancel(runId: number, from?: string): Promise<WorkflowRunInfo> {
     return this.serial(() => {
-      const { store } = this.deps;
+      const { workspace } = this.deps;
       const run = this.requireRun(runId);
+      const standing = from === undefined ? "other" : workspace.standing(from);
+      if (standing === "worker" || (standing === "lead" && run.startedBy !== from)) {
+        throw new WorkspaceError(
+          standing === "worker"
+            ? "Only the session that started a workflow run, the main session or the user stops it."
+            : `Workflow run #${runId} is not one you started: you stop only your own.`,
+        );
+      }
       if (run.state !== "running") {
         throw new WorkspaceError(`Workflow run #${runId} is already ${run.state}.`);
       }
-      const now = this.now();
-      const steps = store.workflowSteps(runId);
-      const running = steps.filter((step) => step.state === "running");
-      store.skipPendingSteps(runId, now);
-      for (const step of steps) {
-        if (step.state === "running" || step.state === "rejected") {
-          this.close(step, { state: "failed", error: "cancelled" });
-        }
-      }
-      store.finishWorkflowRun(runId, "cancelled", now);
-      for (const step of running) if (step.agentId) this.stopAgent(step.agentId);
-      this.release(runId);
-      return this.status(runId);
+      return this.cancelNow(runId);
     });
+  }
+
+  /** Inside the queue: ends a running run as cancelled. */
+  private cancelNow(runId: number): WorkflowRunInfo {
+    const { store } = this.deps;
+    const now = this.now();
+    const steps = store.workflowSteps(runId);
+    const running = steps.filter((step) => step.state === "running");
+    store.skipPendingSteps(runId, now);
+    for (const step of steps) {
+      if (step.state === "running" || step.state === "rejected") {
+        this.close(step, { state: "failed", error: "cancelled" });
+      }
+    }
+    store.finishWorkflowRun(runId, "cancelled", now);
+    for (const step of running) if (step.agentId) this.stopAgent(step.agentId);
+    this.release(runId);
+    return this.status(runId);
   }
 
   /** A run's own copy of its definition as TOML, with a header that explains editing. */
@@ -582,6 +613,13 @@ export class Workflows {
       const { store } = this.deps;
       // What the feed already has from before the restart is not told again.
       for (const run of store.runningWorkflowRuns()) this.tellFeed(run.id, true);
+      // The runs of a part whose leading session went while the daemon was away end with it.
+      for (const run of store.runningWorkflowRuns()) {
+        const by = run.startedBy;
+        if (by !== USER && !store.getRunning(by) && this.deps.workspace.standing(by) === "lead") {
+          this.cancelNow(run.id);
+        }
+      }
       for (const run of store.runningWorkflowRuns()) {
         for (const step of store.workflowSteps(run.id)) {
           if (step.state === "rejected") {
@@ -804,13 +842,16 @@ export class Workflows {
         const row = rows.get(stepId);
         if (!step || !row || !store.startStep(runId, stepId, this.now())) continue;
         try {
-          const agent = await workspace.spawn({
-            name: stepId,
-            role: step.role,
-            profile: step.profile,
-            ...pickCapabilities(step),
-            task: this.task(run, row, renderPrompt(step.prompt, run.input, results)),
-          });
+          const agent = await workspace.spawn(
+            {
+              name: stepId,
+              role: step.role,
+              profile: step.profile,
+              ...pickCapabilities(step),
+              task: this.task(run, row, renderPrompt(step.prompt, run.input, results)),
+            },
+            run.startedBy === USER ? undefined : run.startedBy,
+          );
           store.setStepAgent(runId, stepId, agent.id);
         } catch (error) {
           store.finishStep(runId, stepId, {
@@ -905,8 +946,17 @@ export class Workflows {
     }
   }
 
-  /** A session is gone. A step it had not completed fails. */
+  /**
+   * A session is gone. A step it had not completed fails, and the runs a session that led a
+   * part had started are stopped with it: nobody is left to take their outcome.
+   */
   private async agentStopped(agentId: string): Promise<void> {
+    const { store, workspace } = this.deps;
+    if (workspace.standing(agentId) === "lead") {
+      for (const run of store.runningWorkflowRuns()) {
+        if (run.startedBy === agentId) this.cancelNow(run.id);
+      }
+    }
     const step = this.deps.store.runningStepOf(agentId);
     if (!step) return;
     this.deps.store.finishStep(step.runId, step.stepId, {
@@ -943,6 +993,10 @@ export class Workflows {
       data: { runId, state: run.state },
     });
     const starter = store.getWorkflowRun(runId)?.startedBy ?? USER;
+    // The run of a part that is gone: its outcome goes no further up, like its agents' results.
+    if (starter !== USER && !store.getRunning(starter) && workspace.standing(starter) === "lead") {
+      return;
+    }
     try {
       workspace.messaging.send(WORKFLOW, starter, body);
     } catch {

@@ -1,6 +1,6 @@
 // Pure functions that turn workspace state into what the panes show. No terminal code here,
 // so everything is unit-tested without a renderer.
-import { DEFAULT_KEY_PREFIX, MAX_VISIBLE_AGENTS } from "../shared/constants.ts";
+import { DEFAULT_KEY_PREFIX } from "../shared/constants.ts";
 import { contextText } from "../shared/context.ts";
 import type {
   AgentActivity,
@@ -13,6 +13,7 @@ import type {
 } from "../shared/protocol.ts";
 import { capabilityLines, type SessionSummary } from "../shared/roles.ts";
 import { SHORTCUT_CATEGORIES, type ShortcutCategory } from "../shared/shortcuts.ts";
+import { buildTree, type TreeNode } from "../shared/tree.ts";
 
 export type Tone = "good" | "muted" | "attention" | "bad";
 
@@ -32,22 +33,6 @@ const ACTIVITY: Record<AgentActivity, ActivityStyle> = {
 
 export function activityStyle(activity: AgentActivity): ActivityStyle {
   return ACTIVITY[activity];
-}
-
-export interface Tile {
-  id: string;
-  /** 1-based position, the number used with the prefix key. */
-  position: number;
-  name: string;
-  /** Role, when it differs from the name. */
-  role: string | null;
-  open: boolean;
-  style: ActivityStyle;
-  detail: string | null;
-  /** What the session may use, as short lines; shown for the selected agent. */
-  capabilities: string[];
-  /** What is about to change for the session, or could: shown for the selected agent. */
-  notices: string[];
 }
 
 /** What the user should know about a session that is not as its role says any more. */
@@ -132,29 +117,348 @@ export function agentNote(agent: AgentInfo): string | null {
   return agent.detail;
 }
 
-export function tiles(state: WorkspaceState): Tile[] {
-  return state.agents.map((agent, index) => ({
-    id: agent.id,
-    position: index + 1,
+/** What a row of the agents pane stands for. */
+export type TreeRowKind = "main" | "lead" | "agent" | "finished" | "workflow";
+
+/**
+ * One row of the agents pane, which shows who works for whom as a tree: the main session, a
+ * session that leads a part, any other agent, an agent that has finished for a part, or a
+ * workflow run. A part and a run take two lines, the rest one.
+ */
+export interface TreeRow {
+  /** Stays the same while the thing it stands for is there: the cursor follows it. */
+  key: string;
+  kind: TreeRowKind;
+  height: 1 | 2;
+  /** 0 for the main session and what nobody running started. */
+  depth: number;
+  /** For each level above this row's own, whether its line goes on below this row. */
+  rails: boolean[];
+  /** The last one under its parent: its own line ends here. */
+  last: boolean;
+  /** Something is under it, so a line starts beneath its name. */
+  parent: boolean;
+  /** 1-based position among the running agents, the number used with the prefix key. */
+  position?: number;
+  /** The running session it stands for. */
+  agentId?: string;
+  /** The workflow run it stands for. */
+  runId?: number;
+  name: string;
+  /** Role, when it differs from the name. */
+  role: string | null;
+  open: boolean;
+  style: ActivityStyle;
+  detail: string | null;
+  /** How full the session's context is, for the main session and one that leads a part. */
+  contextPercent?: number | null;
+  /** Of a part: how many of its agents have reported, and what it has cost. */
+  part?: { done: number; total: number; cost: string | null };
+  /** The question it waits for the user to answer. */
+  questionId?: number;
+  /** The running agents that end with it when it is stopped, by name. */
+  workers: string[];
+  /** What the session may use, as short lines; shown for the selected row. */
+  capabilities: string[];
+  /** What is about to change for the session, or could: shown for the selected row. */
+  notices: string[];
+}
+
+const STOPPED: ActivityStyle = { glyph: "–", label: "stopped", tone: "muted" };
+const REPORTED: ActivityStyle = { glyph: "✓", label: "done", tone: "muted" };
+
+/** The rows of the agents pane, top to bottom. */
+export function tree(state: WorkspaceState): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const built = buildTree(state);
+  const positions = new Map(state.agents.map((agent, index) => [agent.id, index + 1]));
+  const question = (agentId: string) =>
+    state.questions.find((item) => item.fromId === agentId && item.to === "user")?.id;
+  const running = (nodes: TreeNode[]): string[] =>
+    nodes.flatMap((item) =>
+      item.kind === "agent"
+        ? [item.agent.name, ...running(item.children)]
+        : item.kind === "workflow"
+          ? running(item.children)
+          : [],
+    );
+  const agentRow = (agent: AgentInfo, children: TreeNode[]) => ({
+    agentId: agent.id,
     name: agent.name,
     role: agent.role && agent.role !== agent.name ? agent.role : null,
     open: agent.open,
     style: agentStyle(agent),
     detail: agentNote(agent),
+    questionId: question(agent.id),
+    workers: running(children),
     capabilities: capabilityNote(agent.capabilities),
     notices: agentNotices(agent),
-  }));
+  });
+
+  const walk = (nodes: TreeNode[], depth: number, rails: boolean[]) => {
+    nodes.forEach((item, index) => {
+      const last = index === nodes.length - 1;
+      const place = { depth, rails, last };
+      const below = depth === 0 ? rails : [...rails, !last];
+      if (item.kind === "finished") {
+        rows.push({
+          ...place,
+          key: `done:${item.agent.id}`,
+          kind: "finished",
+          height: 1,
+          parent: false,
+          name: item.agent.name,
+          role: null,
+          open: false,
+          style: item.agent.result === null ? STOPPED : REPORTED,
+          detail: item.agent.result,
+          workers: [],
+          capabilities: [],
+          notices: [],
+        });
+        return;
+      }
+      if (item.kind === "workflow") {
+        const line = workflowLine(item.run);
+        const done = item.run.steps.filter((step) => step.state === "done").length;
+        const stuck = item.run.steps.some((step) => step.needsAttention);
+        rows.push({
+          ...place,
+          key: `run:${item.run.id}`,
+          kind: "workflow",
+          height: 2,
+          parent: item.children.length > 0,
+          runId: item.run.id,
+          name: line.heading,
+          role: null,
+          open: false,
+          style: stuck
+            ? { glyph: "◆", label: "needs you", tone: "attention" }
+            : { glyph: "●", label: "running", tone: "good" },
+          detail: `${done} of ${item.run.steps.length} steps`,
+          workers: running(item.children),
+          capabilities: [],
+          notices: [],
+        });
+        walk(item.children, depth + 1, below);
+        return;
+      }
+      const { agent } = item;
+      const part = agent.part;
+      rows.push({
+        ...place,
+        ...agentRow(agent, item.children),
+        key: agent.id,
+        kind: agent.lead ? "lead" : "agent",
+        height: agent.lead ? 2 : 1,
+        parent: item.children.length > 0,
+        position: positions.get(agent.id),
+        ...(agent.lead ? { contextPercent: agent.telemetry?.contextPercent ?? null } : {}),
+        ...(part
+          ? {
+              part: {
+                done: part.done,
+                total: part.total,
+                cost: part.costUsd === null ? null : `$${part.costUsd.toFixed(2)}`,
+              },
+            }
+          : {}),
+      });
+      walk(item.children, depth + 1, below);
+    });
+  };
+
+  if (state.main) {
+    rows.push({
+      ...agentRow(state.main, built.under),
+      key: MAIN_ROW,
+      kind: "main",
+      height: 1,
+      depth: 0,
+      rails: [],
+      last: true,
+      parent: built.under.length > 0,
+      role: null,
+      open: true,
+      contextPercent: state.main.telemetry?.contextPercent ?? null,
+    });
+    walk(built.under, 1, []);
+  }
+  walk(built.top, 0, []);
+  return rows;
 }
 
-/** "AGENTS 3", or "AGENTS 4–15 of 20" when the list is longer than what fits. */
-export function agentsHeader(
-  total: number,
-  firstVisible = 0,
-  visible = MAX_VISIBLE_AGENTS,
-): string {
-  if (total <= visible) return `AGENTS ${total}`;
-  const first = Math.min(firstVisible, total - visible) + 1;
-  return `AGENTS ${first}–${first + visible - 1} of ${total}`;
+/** The key of the main session's row. */
+export const MAIN_ROW = "main";
+
+/** A piece of a line of the agents pane with how it is to be shown. */
+export interface Seg {
+  text: string;
+  tone?: Tone;
+  bold?: boolean;
+  dim?: boolean;
+}
+
+/** What is said of a row at the right of its one line: the tool in use, else the state. */
+function shortStatus(row: TreeRow): string {
+  const waiting = /^waiting on (.+)$/.exec(row.style.label);
+  // Whom it waits on says more in a few columns than that it waits.
+  if (waiting) return `${row.style.glyph} ${waiting[1]}`;
+  const text = row.style.label === "working" && row.detail ? row.detail : row.style.label;
+  return `${row.style.glyph} ${text}`;
+}
+
+/**
+ * The lines of a row at `width` columns, without the two columns of marks before them. A wide
+ * pane (24 columns and more) gives each level two columns and a line down to what is under
+ * it; a narrower one a single column and the state as its glyph alone; below 16 columns there
+ * are no lines at all, only an indent of at most two.
+ */
+export function treeLines(row: TreeRow, width: number): Seg[][] {
+  const wide = width >= 24;
+  const rails = width >= 16;
+  const cell = (on: boolean, glyph = "│") => (rails ? (on ? glyph : " ") + (wide ? " " : "") : "");
+  const before = rails
+    ? row.rails.map((on) => cell(on)).join("")
+    : " ".repeat(Math.min(row.depth, 2));
+  const first = before + (row.depth > 0 ? cell(true, row.last ? "└" : "├") : "");
+  const second =
+    before +
+    (row.depth > 0 ? cell(!row.last) : "") +
+    (rails ? (row.parent ? "│" : " ") + (wide ? "  " : " ") : " ");
+  const room = Math.max(0, width - first.length);
+  const number = row.position === undefined ? "" : `${row.position} `;
+
+  if (row.kind === "main") {
+    const status = `${row.style.glyph} ${row.style.label}`;
+    const context = row.contextPercent == null ? null : `ctx ${Math.round(row.contextPercent)}%`;
+    const line: Seg[] = [{ text: fit(row.name, room), bold: true }];
+    let used = Math.min(row.name.length, room);
+    if (used + 2 + (wide ? status.length : 1) <= room) {
+      line.push({ text: `  ${wide ? status : row.style.glyph}`, tone: row.style.tone });
+      used += 2 + (wide ? status.length : 1);
+    }
+    if (context && used + 2 + context.length <= room) {
+      line.push({ text: `  ${context}`, tone: contextTone(row.contextPercent ?? 0) });
+    }
+    return [line];
+  }
+
+  if (row.kind === "finished") {
+    const head = `${row.style.glyph} ${row.name}`;
+    const rest = room - head.length - 2;
+    return [
+      [
+        { text: first, dim: true },
+        { text: fit(head, room), dim: true },
+        ...(row.detail && rest >= 4 ? [{ text: `  ${fit(row.detail, rest)}`, dim: true }] : []),
+      ],
+    ];
+  }
+
+  if (row.height === 2) {
+    // What the part has used, at the right of its name: the context, then the cost.
+    const figures: Seg[] = [];
+    if (row.contextPercent != null) {
+      figures.push({
+        text: `${Math.round(row.contextPercent)}%`,
+        tone: contextTone(row.contextPercent),
+      });
+    }
+    if (row.part?.cost && wide) figures.push({ text: row.part.cost, dim: true });
+    const right = figures.map((seg) => seg.text).join(" ");
+    const mark = row.notices.length > 0 ? " ↻" : "";
+    const left = Math.max(0, room - (right ? right.length + 1 : 0) - mark.length);
+    const name = fit(`${number}${row.name}`, left);
+    const role =
+      row.role && left - name.length >= 2 + Math.min(row.role.length, 3) ? row.role : null;
+    const shownRole = role ? `  ${fit(role, left - name.length - 2)}` : "";
+    const pad = right
+      ? Math.max(1, room - name.length - shownRole.length - mark.length - right.length)
+      : 0;
+    const top: Seg[] = [
+      { text: first, dim: true },
+      { text: name, bold: true },
+      ...(shownRole ? [{ text: shownRole, dim: true }] : []),
+      ...(mark ? [{ text: mark, tone: "attention" as Tone }] : []),
+      ...(right ? [{ text: " ".repeat(pad) }] : []),
+      ...figures.flatMap((seg, index) => (index === 0 ? [seg] : [{ text: " " }, seg])),
+    ];
+    const status = wide ? `${row.style.glyph} ${row.style.label}` : row.style.glyph;
+    const under = Math.max(0, width - second.length);
+    const restOf = under - status.length - 3;
+    // How far it is, in words where they fit and as "2/3" where they do not.
+    const counts =
+      row.kind === "lead"
+        ? row.part && row.part.total > 0
+          ? [`${row.part.done} of ${row.part.total} done`, `${row.part.done}/${row.part.total}`]
+          : []
+        : row.detail
+          ? [row.detail, row.detail.replace(/^(\d+) of (\d+) .*$/, "$1/$2")]
+          : [];
+    const note =
+      counts.find((text) => wide && text.length <= restOf) ??
+      counts.at(-1) ??
+      (row.kind === "lead" ? row.detail : null);
+    return [
+      top,
+      [
+        { text: second, dim: true },
+        { text: fit(status, under), tone: row.style.tone },
+        ...(note && restOf >= 3 ? [{ text: ` · ${fit(note, restOf)}`, dim: true }] : []),
+      ],
+    ];
+  }
+
+  // One line: the number and name at the left, what it is doing at the right.
+  const status = rails && wide ? shortStatus(row) : row.style.glyph;
+  const shown = fit(status, Math.max(1, Math.floor(room / 2)));
+  const mark = row.notices.length > 0 ? " ↻" : "";
+  const left = Math.max(0, room - shown.length - 1 - mark.length);
+  const name = fit(`${number}${row.name}`, left);
+  const role =
+    row.role && left - name.length >= 2 + Math.min(row.role.length, 3)
+      ? `  ${fit(row.role, left - name.length - 2)}`
+      : "";
+  const pad = Math.max(1, room - name.length - role.length - mark.length - shown.length);
+  return [
+    [
+      { text: first, dim: true },
+      { text: name, bold: true },
+      ...(role ? [{ text: role, dim: true }] : []),
+      ...(mark ? [{ text: mark, tone: "attention" as Tone }] : []),
+      { text: " ".repeat(pad) },
+      { text: shown, tone: row.style.tone },
+    ],
+  ];
+}
+
+/** How full a context is, as a tone: nothing to remark on until it is getting full. */
+function contextTone(percent: number): Tone {
+  return percent >= 90 ? "bad" : percent >= 70 ? "attention" : "muted";
+}
+
+/** How many lines the rows before `index` take. */
+export function linesBefore(rows: TreeRow[], index: number): number {
+  return rows.slice(0, index).reduce((sum, row) => sum + row.height, 0);
+}
+
+/**
+ * The title of the agents pane: "AGENTS 3", or "AGENTS 4–15 of 20" when the list is longer
+ * than its `height` lines and scrolled to `top`. Counts running agents, by their numbers.
+ */
+export function agentsRange(rows: TreeRow[], top: number, height: number): string {
+  const total = rows.filter((row) => row.position !== undefined).length;
+  const lines = linesBefore(rows, rows.length);
+  if (lines <= height) return `AGENTS ${total}`;
+  const seen = rows.filter((row, index) => {
+    const at = linesBefore(rows, index);
+    return row.position !== undefined && at >= top && at + row.height <= top + height;
+  });
+  const first = seen[0]?.position;
+  const last = seen.at(-1)?.position;
+  if (first === undefined || last === undefined) return `AGENTS ${total}`;
+  return `AGENTS ${first}–${last} of ${total}`;
 }
 
 /**
@@ -306,6 +610,11 @@ export interface StatusModel {
   subjectStyle: ActivityStyle | null;
   model: string | null;
   cost: string | null;
+  /**
+   * What the main session and every agent started since it began have spent together, the ones
+   * that are gone included. Null while nothing is known.
+   */
+  total: string | null;
   context: Meter;
   limits: Meter[];
   /** Agents (and main) waiting for the user, by name. */
@@ -340,6 +649,7 @@ export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
     subjectStyle: subject ? agentStyle(subject) : null,
     model: telemetry?.model ?? null,
     cost: telemetry?.costUsd == null ? null : `$${telemetry.costUsd.toFixed(2)}`,
+    total: state.costs ? `$${state.costs.totalUsd.toFixed(2)}` : null,
     // Always the main session's: an agent's own is on the status line of its pane.
     context: {
       label: subject && subject !== state.main ? "main context" : "context",

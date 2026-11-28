@@ -375,3 +375,10 @@ Run on 2026-11-27 with Claude Code 2.1.332, three real interactive sessions (`~/
 Not tried: `auto` mode (where `PermissionDenied` may be what the classifier's refusal fires), MCP tools, a call the user interrupts while it runs (it would look the same as a refusal: no result).
 
 What dwa does with it: the daemon keeps the `PreToolUse` calls of a turn by `tool_use_id`, drops one when its result comes, and records what is left as a refusal ("did not run") when the turn ends or the next prompt comes (`Workspace.hook`). A call `dwa hook` refused itself is recorded from the `refused` field of the hook's own request instead. `PermissionDenied` is still listened to and recorded when it comes.
+
+## Not yet run
+
+Two questions the code is written to be right about either way, which a spike should settle:
+
+- **S15. Does the Claude command's `cost.total_cost_usd` go on or start again** after a restart with `--resume`, after a start under a new session id, and after `/clear`? `costAfter` keeps what was counted when the reported total drops, so the sums are right in both cases. The answer decides only whether the status pane's "own" figure should be the raw total, as it is now, or the stored one.
+- **S16. Does the reminder of S11 reach a session that leads a part?** S11 was run on a main session. A subleader's first prompt is pasted (S8) and it may run in another permission mode; the reminder comes back the same way (`additionalContext` on `PostToolUse`), but it has not been watched in such a session.

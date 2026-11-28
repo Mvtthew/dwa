@@ -44,6 +44,7 @@ describe("init", () => {
       "dwa-selfheal",
       "explore",
       "general",
+      "lead",
       "main",
       "planner",
       "quick",
@@ -57,7 +58,7 @@ describe("init", () => {
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe(
       "node_modules/\n.dwa/reports/\n.dwa/run/\n",
     );
-    expect(result.created).toHaveLength(22);
+    expect(result.created).toHaveLength(23);
     // Every workflow that comes with the roles can be run with exactly those roles.
     expect(listWorkflows(dir).map((workflow) => [workflow.name, workflow.error])).toEqual([
       ["bugfix", null],
@@ -80,9 +81,10 @@ describe("init", () => {
     const config = parseConfig(CONFIG_TEMPLATE, "template");
     const ctx = { projectRoot: dir, env: ENV };
     const session = (role: string) => resolveSession({ config, role }, ctx);
-    // The main role's prompt is the user's own rules; its instructions are the built-in leader text.
+    // The prompt of the main role and of the one that leads a part is the user's own rules;
+    // their instructions are the built-in texts for leading.
     for (const role of projectRoles(dir, ENV)) {
-      if (role === "main") expect(session(role).prompt).toBeUndefined();
+      if (role === "main" || role === "lead") expect(session(role).prompt).toBeUndefined();
       else expect(session(role).prompt).toBeTruthy();
     }
     expect(resolveSession({ config, main: true }, ctx)).toMatchObject({
@@ -188,6 +190,7 @@ describe("the role command with a personal folder", () => {
       "explore",
       "explore",
       "general",
+      "lead",
       "main",
       "mine",
       "planner",
@@ -201,7 +204,7 @@ describe("the role command with a personal folder", () => {
     ]);
     expect(lines[3]).toMatch(/^explore {10}project {3}\S/);
     expect(lines[4]).toBe("explore          personal, hidden by the project's role  My explore");
-    expect(lines[7]).toBe("mine             personal  Mine");
+    expect(lines[8]).toBe("mine             personal  Mine");
 
     const json = JSON.parse(dwa("role", "list", "--json").out) as Record<string, unknown>[];
     expect(json.filter((role) => role.name === "explore")).toMatchObject([
@@ -315,7 +318,7 @@ describe("the role command with a personal folder", () => {
     expect(fine.code).toBe(0);
     expect(fine.err).toBe("");
     expect(fine.out).toBe(
-      "Configuration is fine: 15 roles checked.\n\nNotes:\n" +
+      "Configuration is fine: 16 roles checked.\n\nNotes:\n" +
         '  Your personal role "explore" is not used here: the project has a role of the same name.\n' +
         '  Role "web-chrome" is not offered for handing work to: it runs with the profile "chrome", which the config does not define ([profiles.chrome]).\n',
     );
@@ -326,7 +329,7 @@ describe("the role command with a personal folder", () => {
     );
     const noted = dwa("config", "check");
     expect(noted.code).toBe(0);
-    expect(noted.out).toContain("Configuration is fine: 16 roles checked.");
+    expect(noted.out).toContain("Configuration is fine: 17 roles checked.");
     expect(noted.out).toContain(
       '  Role "child" is in the project but starts from your personal role "mine", ' +
         "which others who use this project do not have.",
@@ -346,7 +349,7 @@ describe("the role command with a personal folder", () => {
     expect(dwa("config", "check")).toMatchObject({
       code: 0,
       out:
-        "Configuration is fine: 15 roles checked.\n\nNotes:\n" +
+        "Configuration is fine: 16 roles checked.\n\nNotes:\n" +
         `  Role "web-chrome" is not offered for handing work to: it runs with the profile "chrome", which the config does not define ([profiles.chrome]).\n`,
     });
   });

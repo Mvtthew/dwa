@@ -107,7 +107,13 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
       if (subject && subjectStyle) {
         // The status alone: what the session is doing or last said is in its own pane.
         lines.push([tone(subjectStyle.tone, `${subjectStyle.glyph} ${subjectStyle.label}`)]);
-        lines.push([dim([model.model ?? "model N/A", model.cost ?? "cost N/A"].join(" · "))]);
+        if (model.total === null) {
+          lines.push([dim([model.model ?? "model N/A", model.cost ?? "cost N/A"].join(" · "))]);
+        } else {
+          // The session's own spend beside that of the whole workspace since main began.
+          lines.push([dim(model.model ?? "model N/A")]);
+          lines.push([dim(`${model.cost ?? "$?"} own · ${model.total} all agents`)]);
+        }
         lines.push([dim(`profile ${subject.profile}`)]);
       } else {
         lines.push([dim("not running")]);

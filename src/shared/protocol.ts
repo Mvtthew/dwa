@@ -66,6 +66,16 @@ export interface AgentInfo {
   reportDue?: boolean;
   /** The name of the session that started this one with `spawn_agent`, when one did. */
   startedBy?: string;
+  /** That session's id. */
+  startedById?: string;
+  /** The session leads a part of the work for the main session. */
+  lead?: true;
+  /**
+   * For a session that leads a part: how many agents it has started and how many of them have
+   * reported, and what the part has cost so far (its own spend and its agents', the ones that
+   * are gone included; null while nothing is known).
+   */
+  part?: { done: number; total: number; costUsd: number | null };
   /**
    * True when this agent's session is shown in the workspace window: under the main session, or
    * right of it in a wide window, where several agents are shown at once.
@@ -77,6 +87,17 @@ export interface AgentInfo {
   outOfDate?: boolean;
   /** The session restarts with new settings when its turn ends. */
   pendingRestart?: boolean;
+}
+
+/** An agent that has ended, kept in view under the session that leads its part until that ends. */
+export interface FinishedAgent {
+  id: string;
+  name: string;
+  role: string | null;
+  /** The session it worked for. */
+  parentId: string;
+  /** The first line of the result it reported; null when it ended without one. */
+  result: string | null;
 }
 
 /** A running session as the tools dialog names it. */
@@ -146,6 +167,21 @@ export interface LeaderInfo {
   project: boolean;
 }
 
+/** How many sessions may run at a time when work is handed over, as the config files are now. */
+export interface CapsInfo {
+  /** Sessions that lead a part, under the main session. */
+  subleaders: number;
+  /** Agents of its own that any leading session has, the main one included. */
+  workers: number;
+  /** Which of the two the project's config sets: that file wins, so it is changed there. */
+  project: { subleaders: boolean; workers: boolean };
+}
+
+export interface CapsRequest {
+  subleaders?: number;
+  workers?: number;
+}
+
 export interface LeaderRequest {
   on: boolean;
   /** How to restart the main session; without it the answer is `ask`. */
@@ -198,6 +234,8 @@ export interface WorkflowStepInfo {
   dependsOn: string[];
   /** Name of the agent that runs or ran the step. */
   agent: string | null;
+  /** That agent's id. */
+  agentId?: string | null;
   result: string | null;
   error: string | null;
   /** True when the agent keeps ending its turn without completing the step, or a review waits for the user's decision. */
@@ -211,6 +249,8 @@ export interface WorkflowRunInfo {
   state: WorkflowRunState;
   /** "user" or an agent name. */
   startedBy: string;
+  /** The id of the session that started it; absent when the user did. */
+  startedById?: string;
   createdAt: number;
   finishedAt: number | null;
   /** In the order of the definition. */
@@ -244,8 +284,19 @@ export interface WorkspaceState {
   keyPrefix: string;
   up: boolean;
   main: AgentInfo | null;
-  /** Running agents only, oldest first. */
+  /**
+   * Running agents only, in the order of the tree (`treeOrder`): each one is followed by the
+   * agents it started, the oldest first among those of one starter. A list position (`1`-`9`)
+   * means this order.
+   */
   agents: AgentInfo[];
+  /** The agents that have ended under a session that still leads its part. */
+  finished?: FinishedAgent[];
+  /**
+   * What the main session and every agent started since it began have spent, the ones that
+   * are gone included. Absent while nothing is known.
+   */
+  costs?: { totalUsd: number };
   /** Questions waiting for an answer, oldest first. */
   questions: QuestionInfo[];
   /** Latest messages sent to the user, newest first. */

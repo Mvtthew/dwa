@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_NAME } from "../shared/constants.ts";
 import { diagramText, layoutDiagram } from "../shared/diagram.ts";
+import { callerOrigin } from "../shared/env.ts";
 import { runDir } from "../shared/paths.ts";
 import type { WorkflowEdit, WorkflowRunInfo, WorkflowRunView } from "../shared/protocol.ts";
 import { describeRun, type WorkflowSummary } from "../shared/workflow.ts";
@@ -150,6 +151,7 @@ export async function workflowCommand(projectRoot: string, args: string[]): Prom
     case "cancel": {
       const run = await call<WorkflowRunInfo>(projectRoot, "POST", "/workflows/cancel", {
         id: runId(target),
+        ...callerOrigin(process.env),
       });
       console.log(describeRun(run));
       return 0;

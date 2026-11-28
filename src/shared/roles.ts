@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import {
+  ALL_TOOLS,
   BUILTIN_SKILLS,
   CAPABILITY_KEYS,
   type Capabilities,
@@ -57,6 +58,13 @@ const RoleSchema = z
     role_list: z.boolean().optional(),
     /** False keeps this role out of that list. Not inherited. */
     in_role_list: z.boolean().optional(),
+    /**
+     * A session of this role that the main leader starts leads a part of the work: it may
+     * start agents of its own (`ResolvedSession.lead`). Started by anyone else it is an
+     * ordinary session of the role. Not a capability: no spawn, step or `[[agents]]` entry
+     * can carry it.
+     */
+    lead: z.boolean().optional(),
     /**
      * The profile (`[profiles.<name>]` in the config) sessions of this role run with, for a
      * role that needs its own Claude command or arguments. A spawn request that names a
@@ -317,6 +325,17 @@ export interface ResolvedSession {
    * instructions, the roles and the workflows. Present only when on, like `roleList`.
    */
   leader?: true;
+  /**
+   * A subleader: a session of a role that says `lead`, started by the main leader. It gets the
+   * instructions for leading a part, the roles and the workflows, and may start agents.
+   * Present only when on.
+   */
+  lead?: true;
+  /**
+   * A session another session started that does not lead: it starts no agents. Present only
+   * when on.
+   */
+  noSpawn?: true;
 }
 
 /** The short form of a resolved session for lists and panes: names only, no definitions. */
@@ -370,11 +389,30 @@ export interface SessionRequest {
   narrowOnly?: boolean;
   /** Changes saved for the one running session; they win over everything else. */
   agent?: Capabilities;
+  /**
+   * Who started the session, when a session did: the main session while it leads, or any
+   * other. Only the daemon sets it, from the spawner's own row; a request never carries it.
+   */
+  spawner?: Spawner;
+  /**
+   * What was taken from the session that leads the part this one works in (`passedDown`): it
+   * is taken from this one too, whatever its role gives. Set by the daemon with `spawner`.
+   */
+  inherited?: Capabilities;
+  /**
+   * Whether the session leads a part, as it was decided when it was started. Set by the
+   * daemon for a session that runs: what it is to the sessions around it does not change with
+   * a later edit of its role's file. Without it the role's `lead` decides.
+   */
+  lead?: boolean;
 }
+
+export type Spawner = "leader" | "session";
 
 /**
  * Where a value comes from: "defaults", "role <name>", "run" (the role for this workspace
- * run), "session" (given when the session was started) or "agent" (changed while it ran).
+ * run), "session" (given when the session was started), "lead" (taken away because the session
+ * that leads its part lacks it) or "agent" (changed while it ran).
  */
 export type Origins = Partial<Record<keyof Capabilities, string>>;
 
@@ -397,6 +435,18 @@ export function roleProfile(name: string | undefined, ctx: RoleContext): string 
       .profile;
   } catch {
     return undefined;
+  }
+}
+
+/** Whether a role says `lead`, itself or through what it extends. False for one that cannot be read. */
+export function roleLeads(name: string | undefined, ctx: RoleContext): boolean {
+  if (name === undefined) return false;
+  try {
+    return (
+      roleChain(name, ctx).findLast((loaded) => loaded.role.lead !== undefined)?.role.lead === true
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -453,6 +503,17 @@ function requireSubset(what: string, wanted: string[], available: string[], who:
   );
 }
 
+/**
+ * Takes built-in tools away from `caps`, in whichever form it has them: out of its list, and
+ * as denied names where there is no list or the list says "every tool", which names none.
+ */
+function takeTools(caps: Capabilities, taken: string[]): void {
+  if (caps.tools !== undefined) caps.tools = without(caps.tools, taken);
+  if (caps.tools === undefined || caps.tools.includes(ALL_TOOLS)) {
+    caps.deny_tools = union(caps.deny_tools ?? [], taken);
+  }
+}
+
 /** Takes away from `caps` what an agent's spawn request asks to remove; refuses anything wider. */
 function narrow(
   caps: Capabilities,
@@ -468,10 +529,7 @@ function narrow(
   const result: Capabilities = { ...caps };
   if (request.model !== undefined) result.model = request.model;
   if (request.effort !== undefined) result.effort = request.effort;
-  if (request.deny_tools !== undefined) {
-    if (result.tools !== undefined) result.tools = without(result.tools, request.deny_tools);
-    else result.deny_tools = union(result.deny_tools ?? [], request.deny_tools);
-  }
+  if (request.deny_tools !== undefined) takeTools(result, request.deny_tools);
   if (request.memory === true) {
     throw new ConfigError(`${who}: an agent can only narrow a role, so it cannot turn memory on`);
   }
@@ -506,10 +564,50 @@ function narrow(
   return result;
 }
 
+const KEEP_ONLY = ["mcp", "plugins", "skills", "builtin_skills"] as const;
+
+/**
+ * What a session that leads a part passes down to the agents it starts: what was taken from it
+ * when it was started (`overrides` in the words a spawn uses to narrow). Nothing that gives.
+ */
+export function passedDown(overrides: Capabilities | undefined): Capabilities | undefined {
+  if (!overrides) return undefined;
+  const down: Capabilities = {};
+  if (overrides.deny_tools?.length) down.deny_tools = overrides.deny_tools;
+  for (const key of NARROWING_LISTS) if (overrides[key]?.length) down[key] = overrides[key];
+  for (const key of KEEP_ONLY) if (overrides[key] !== undefined) down[key] = overrides[key];
+  if (overrides.memory === false) down.memory = false;
+  if (overrides.subagents === false) down.subagents = false;
+  return Object.keys(down).length > 0 ? down : undefined;
+}
+
+/** Takes from `caps` what the leading session lacks. Unlike `narrow` it refuses nothing. */
+function narrowBy(caps: Capabilities, inherited: Capabilities, ctx: RoleContext): Capabilities {
+  const result: Capabilities = { ...caps };
+  if (inherited.deny_tools !== undefined) takeTools(result, inherited.deny_tools);
+  for (const key of NARROWING_LISTS) {
+    const more = inherited[key];
+    if (more !== undefined) result[key] = union(result[key] ?? [], more);
+  }
+  const kept = (own: string[], allowed: string[]) => own.filter((name) => allowed.includes(name));
+  if (inherited.mcp !== undefined) result.mcp = kept(caps.mcp ?? [], inherited.mcp);
+  if (inherited.plugins !== undefined) result.plugins = kept(caps.plugins ?? [], inherited.plugins);
+  if (inherited.skills !== undefined) {
+    result.skills = kept(caps.skills ?? projectSkillNames(ctx), inherited.skills);
+  }
+  if (inherited.builtin_skills !== undefined) {
+    result.builtin_skills = kept(caps.builtin_skills ?? [], inherited.builtin_skills);
+  }
+  if (inherited.memory === false) result.memory = false;
+  if (inherited.subagents === false) result.subagents = false;
+  return result;
+}
+
 /**
  * Puts the layers of a session on top of each other and remembers which one each value is
  * from: `[defaults]`, the role's parents, the role, the role's values for this workspace run,
- * what the session was given at its start, and what was changed for it while it ran.
+ * what the session was given at its start, what the session that leads its part lacks
+ * ("lead"), and what was changed for it while it ran.
  */
 export function resolveLayers(request: SessionRequest, ctx: RoleContext): Layers {
   const { config } = request;
@@ -548,6 +646,7 @@ export function resolveLayers(request: SessionRequest, ctx: RoleContext): Layers
     request.narrowOnly ? narrow(caps, overrides, who, ctx) : layerCapabilities(caps, overrides),
     "session",
   );
+  if (request.inherited && !request.main) put(narrowBy(caps, request.inherited, ctx), "lead");
   put(layerCapabilities(caps, pickCapabilities(request.agent ?? {})), "agent");
   return { role: roleName, chain, caps, origins };
 }
@@ -591,6 +690,13 @@ export function resolveSession(request: SessionRequest, ctx: RoleContext): Resol
   // The prompt is inherited like any other value: the nearest role that has one gives it.
   const prompt = chain.findLast((loaded) => loaded.role.prompt !== undefined)?.role.prompt;
   const roleList = chain.findLast((loaded) => loaded.role.role_list !== undefined)?.role.role_list;
+  // Leading a part takes both: a role that says so, and the main leader having started it.
+  const spawned = !request.main && request.spawner !== undefined;
+  const lead =
+    spawned &&
+    request.spawner === "leader" &&
+    (request.lead ??
+      chain.findLast((loaded) => loaded.role.lead !== undefined)?.role.lead === true);
 
   // Without `subagents` the tools that start them are taken away, in whichever of the two
   // forms the session has its tools, so no list of a role can bring them back.
@@ -661,6 +767,8 @@ export function resolveSession(request: SessionRequest, ctx: RoleContext): Resol
     prompt: prompt?.trim() ? prompt : undefined,
     ...(roleList ? { roleList: true as const } : {}),
     ...(request.main && request.config.main.leader !== false ? { leader: true as const } : {}),
+    ...(lead ? { lead: true as const } : {}),
+    ...(spawned && !lead ? { noSpawn: true as const } : {}),
   };
 }
 

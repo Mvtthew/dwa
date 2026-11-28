@@ -26,13 +26,21 @@ import {
   type ResolvedProfile,
   resolveProfile,
 } from "../shared/config.ts";
-import { APP_NAME, DEFAULT_KEY_PREFIX } from "../shared/constants.ts";
+import {
+  APP_NAME,
+  DEFAULT_KEY_PREFIX,
+  DEFAULT_MAX_SUBLEADERS,
+  DEFAULT_MAX_WORKERS,
+} from "../shared/constants.ts";
 import { afterCall, type NudgeState, newTurn, nudgeText } from "../shared/nudge.ts";
 import { expandPath, projectConfigPath, userConfigPath } from "../shared/paths.ts";
 import type {
   AgentInfo,
   AgentKind,
   Applied,
+  CapsInfo,
+  CapsRequest,
+  FinishedAgent,
   HookRequest,
   LeaderInfo,
   LeaderRequest,
@@ -66,14 +74,17 @@ import {
   type Layers,
   listRoles,
   missingOnThisMachine,
+  passedDown,
   type ResolvedSession,
   type ResolvedSkill,
   type RoleContext,
   type RoleFiles,
   resolveLayers,
   resolveSession,
+  roleLeads,
   roleProfile,
   type SessionSummary,
+  type Spawner,
   summarizeSession,
   UnknownRoleError,
 } from "../shared/roles.ts";
@@ -92,6 +103,7 @@ import {
   type ToolSources,
   toolView,
 } from "../shared/tools.ts";
+import { treeOrder } from "../shared/tree.ts";
 import { listWorkflows, type WorkflowSummary } from "../shared/workflow.ts";
 import { menuArgs, popupArgs, selfCommand, tmuxQuote } from "../tmux/conf.ts";
 import type { TmuxRunner } from "../tmux/driver.ts";
@@ -120,7 +132,7 @@ import {
   windowInfo,
 } from "../tmux/layout.ts";
 import { type LayoutPanes, layoutString, paneOrder, planLayout } from "../tmux/plan.ts";
-import { parseStatusline, reduceHook, sessionLine, snippet } from "./activity.ts";
+import { costAfter, parseStatusline, reduceHook, sessionLine, snippet, spent } from "./activity.ts";
 import type { AgentRow, Store } from "./db.ts";
 import { reportSuffix } from "./delegation.ts";
 import { WorkspaceError } from "./errors.ts";
@@ -133,6 +145,8 @@ export { WorkspaceError };
 const NAME_PATTERN = /^[A-Za-z0-9][\w.-]{0,39}$/;
 const META_PROFILE = "workspace_profile";
 const META_STARTED_AT = "started_at";
+/** Meta key: where the count of what a main session and its agents spent begins, as JSON. */
+const META_COST_EPOCH = "cost_epoch";
 const META_SHELL_PANE = "shell_pane";
 /** The panes every layout has, and the sizes it is planned with (`Frame`). */
 const META_FRAME = "frame";
@@ -177,7 +191,16 @@ export interface StoredRequest {
   narrowOnly?: boolean;
   /** Profile asked for with the agent, when one was. */
   profile?: string;
+  /** Who started it, when a session did (`SessionRequest.spawner`); the daemon's own finding. */
+  spawner?: Spawner;
+  /** What the session that leads its part lacked when this one was started (`passedDown`). */
+  inherited?: Capabilities;
+  /** Whether it leads a part, as decided at its start (`SessionRequest.lead`). */
+  lead?: boolean;
 }
+
+/** What a session is in the handing over of work. */
+export type Standing = "leader" | "lead" | "worker" | "other";
 
 /** Meta key: capability values per role for this run of the workspace, as JSON. */
 const META_ROLE_RUN = "role_run";
@@ -325,6 +348,8 @@ export class Workspace {
   private readonly calls = new Map<string, Map<string, { tool: string; detail: string | null }>>();
   /** What a leading main session has done itself in its current turn, by session id. */
   private readonly nudges = new Map<string, NudgeState>();
+  /** Which sessions lead (and so are reminded), found once per start of each; null for the rest. */
+  private readonly leading = new Map<string, "leader" | "lead" | null>();
   /** `[main] check_commands`: undefined until read, null when the config has none. */
   private checkCommands: string[] | null | undefined;
   /** Tool names of MCP servers, by server definition; null when the server did not answer. */
@@ -396,6 +421,8 @@ export class Workspace {
     this.telemetry.delete(agentId);
     this.capabilities.delete(agentId);
     this.calls.delete(agentId);
+    this.nudges.delete(agentId);
+    this.leading.delete(agentId);
     this.awaitingTask.delete(agentId);
     this.messaging.agentStopped(agentId);
     this.emit({ type: "stopped", agentId });
@@ -485,6 +512,7 @@ export class Workspace {
       await this.relayout();
       // The feed of a new workspace starts here: what earlier ones left is hidden, not deleted.
       this.feed.startSession({ agentId: id, agentName: "main", title: "new session" });
+      this.startCostCount(id);
 
       // Agents listed in the config start with the workspace. One that cannot be started
       // (bad name, unknown profile) is reported and does not stop the others.
@@ -501,10 +529,15 @@ export class Workspace {
     });
   }
 
-  spawn(request: SpawnRequest = {}): Promise<AgentInfo> {
+  /**
+   * Starts an agent. `under` is for the workflow engine alone: the session that started the
+   * run a step belongs to. The step of a run that a session leading a part started is that
+   * part's work, so it starts no agents of its own and lacks what the leading session lacks.
+   */
+  spawn(request: SpawnRequest = {}, under?: string): Promise<AgentInfo> {
     return this.serial(async () => {
       try {
-        return await this.spawnNow(request);
+        return await this.spawnNow(request, under);
       } catch (error) {
         // An agent that named a role that does not exist is told where the roles are listed.
         if (error instanceof UnknownRoleError && request.from) {
@@ -517,7 +550,7 @@ export class Workspace {
     });
   }
 
-  private async spawnNow(request: SpawnRequest): Promise<AgentInfo> {
+  private async spawnNow(request: SpawnRequest, under?: string): Promise<AgentInfo> {
     {
       const state = await this.requireUp();
       // A skill to run as an agent: its file becomes the task, and the role it names (`agent`
@@ -547,19 +580,40 @@ export class Workspace {
         pickCapabilities({ ...values, model: request.model || undefined } as Partial<Capabilities>),
         "Agent settings",
       );
+      const from = request.from ? this.deps.store.getRunning(request.from) : null;
+      // The step of a part's own workflow run is started for the session that leads the part.
+      const part =
+        !from && under && this.standing(under) === "lead"
+          ? this.deps.store.getRunning(under)
+          : null;
+      const origin: Spawner | undefined = from
+        ? this.spawnOrigin(from, role, config)
+        : part
+          ? "session"
+          : undefined;
+      const leading = from && this.standing(from.id) === "lead" ? from : part;
+      const inherited = leading ? passedDown(this.storedRequest(leading).overrides) : undefined;
       const stored: StoredRequest = {
         role,
         overrides,
         narrowOnly,
         profile: request.profile,
+        ...(origin ? { spawner: origin } : {}),
+        ...(inherited ? { inherited } : {}),
       };
       const session = this.resolve(name, this.sessionRequest(config, stored));
+      // Kept as decided now: a later change of the role's file does not turn a session that
+      // leads a part, with agents of its own, into one that does not, or the other way.
+      if (origin) stored.lead = session.lead === true;
       // A session another one starts for a task owes it the result (`Delegation`). The task
       // says so, and is stored that way, so that a session started afresh reads it again.
       const asked = skill ? skillTask(skill, request.task) : request.task;
-      const spawner = request.from && asked ? this.deps.store.getRunning(request.from) : null;
+      const spawner = asked ? from : null;
       const keep = request.keep === true;
-      const task = spawner && asked ? `${asked}${reportSuffix(spawner.name, keep)}` : asked;
+      const task =
+        spawner && asked
+          ? `${asked}${reportSuffix(spawner.name, keep, session.lead === true)}`
+          : asked;
 
       const id = this.newId();
       const sessionId = this.newId();
@@ -590,6 +644,12 @@ export class Workspace {
         stored,
       );
       if (spawner) this.deps.store.setSpawner(row.id, spawner.id, keep);
+      else if (from && origin && this.standing(from.id) !== "other") {
+        // Started without a task by a session that leads: it owes no result, and is still
+        // that session's agent, counted with the others, ended with it and its to end.
+        this.deps.store.setSpawner(row.id, from.id, true);
+        this.deps.store.setFinished(row.id, this.now());
+      }
       if (task) this.awaitTask(row.id);
       const by = request.from ? this.messaging.nameOf(request.from) : null;
       // The task as it was asked for: the suffix about reporting is dwa's, not the spawner's.
@@ -622,6 +682,74 @@ export class Workspace {
   }
 
   /**
+   * Whether a running session may start one of this role, and as what it does so: the main
+   * session while it leads, or any other session. Work is handed over on two levels only: the
+   * main leader starts subleaders and workers, a subleader starts workers, and a session that
+   * was started by another one and does not lead starts nothing. A leading session has no more
+   * running at a time than `[main]` allows. Decided here, from the rows and the config as
+   * they are now, whatever tools the session was offered.
+   */
+  private spawnOrigin(from: AgentRow, role: string | undefined, config: Config): Spawner {
+    const standing = this.standing(from.id);
+    const leader = standing === "leader";
+    const lead = standing === "lead";
+    if (standing === "worker") {
+      const by = this.deps.store.handover(from.id)?.spawnedBy;
+      const whom = by ? `"${this.messaging.nameOf(by)}"` : "the session that started you";
+      throw new WorkspaceError(
+        `Only the main session and a session that leads a part start agents. Do the task yourself, and ask ${whom} for what is outside it.`,
+      );
+    }
+    if (!leader && roleLeads(role, this.roleContext())) {
+      throw new WorkspaceError(
+        lead
+          ? `"${role}" is a role that leads a part of the work; only the main session starts one. Pick a role that does the job itself (list_roles).`
+          : `"${role}" is a role that leads a part of the work; only the main session starts one, while it leads.`,
+      );
+    }
+    if (leader || lead) this.requireRoom(from, roleLeads(role, this.roleContext()), config);
+    return leader ? "leader" : "session";
+  }
+
+  /** Refuses a start that would give a leading session more than it may have at a time. */
+  private requireRoom(from: AgentRow, part: boolean, config: Config): void {
+    const running = this.deps.store
+      .runningUnder(from.id)
+      .filter((row) => (this.standing(row.id) === "lead") === part);
+    const most = part
+      ? (config.main.max_subleaders ?? DEFAULT_MAX_SUBLEADERS)
+      : (config.main.max_workers ?? DEFAULT_MAX_WORKERS);
+    if (running.length < most) return;
+    const names = running.map((row) => row.name).join(", ");
+    if (part) {
+      throw new WorkspaceError(
+        `${running.length === 1 ? "1 session that leads a part is" : `${running.length} sessions that lead a part are`} running (${names}), and ${most} is the most at a time. Wait for one to finish, or give this part to one of them when it is done.`,
+      );
+    }
+    const way =
+      from.kind === "main"
+        ? "Wait for one to finish, or give the whole part to a session that leads it (a role that leads, see list_roles)."
+        : "Wait for one to finish, or end one you need no more with stop_agent.";
+    throw new WorkspaceError(
+      `You have ${running.length === 1 ? "1 agent" : `${running.length} agents`} of your own running (${names}), and ${most} is the most at a time. ${way}`,
+    );
+  }
+
+  /**
+   * What a session is in the handing over of work, running or not: the main session while it
+   * leads, one that leads a part, one that another session started and that leads nothing, or
+   * any other (the user's own agents, those of the config, workflow steps).
+   */
+  standing(agentId: string): Standing {
+    const { store } = this.deps;
+    const launch = parseJson<ResolvedSession>(store.getLaunch(agentId));
+    if (launch?.leader) return "leader";
+    if (launch?.lead) return "lead";
+    const stored = parseJson<StoredRequest>(store.getRequest(agentId));
+    return stored?.spawner !== undefined || store.handover(agentId) !== null ? "worker" : "other";
+  }
+
+  /**
    * Shows an agent's session: under main, or right of it in a wide window, where several fit.
    * When there is no room left, the agent opened longest ago goes back to the pool and this one
    * takes its place. `target` is a name, an id or a 1-based list position.
@@ -648,6 +776,36 @@ export class Workspace {
       }
       await this.showAgent(state, agent);
       return { ...agent, open: true };
+    });
+  }
+
+  /**
+   * Shows a session that leads a part together with the agents that work for it now, as many
+   * as the window has room for beside it: only the leading session itself takes another
+   * agent's place. The focus goes to the leading session.
+   */
+  openGroup(target: string): Promise<AgentInfo> {
+    return this.serial(async () => {
+      const state = await this.requireUp();
+      const lead = this.find(state, target);
+      if (!lead.open) {
+        await this.joinAgent(state, lead, true);
+        this.openedLast(lead.id);
+        await this.relayout();
+      }
+      const workers = state.agents.filter(
+        (agent) => agent.startedById === lead.id && agent.activity === "working" && !agent.open,
+      );
+      for (const worker of workers) {
+        if (!(await this.joinAgent(state, worker, false))) break;
+        this.openedLast(worker.id);
+        // Each one gets its place before the next joins: a pane is split to let one in.
+        await this.relayout();
+      }
+      // The one the user asked for is the last to give up its place.
+      this.openedLast(lead.id);
+      await this.focus(lead.paneId);
+      return { ...lead, open: true };
     });
   }
 
@@ -941,33 +1099,51 @@ export class Workspace {
 
   /** Shows an agent that is in the pool, counts it as the one opened last, and focuses it. */
   private async showAgent(state: { main: AgentInfo }, agent: AgentInfo): Promise<void> {
-    const { run, store } = this.deps;
-    if (!agent.open) {
-      const shown = await this.shown();
-      const frame = this.frame();
-      const plan = frame
-        ? planLayout({
-            ...(await windowInfo(run)),
-            sizes: frame.sizes,
-            feed: shown.feed !== null,
-            shell: shown.shell !== null,
-            agents: shown.agents.map((other) => other.paneId),
-          })
-        : null;
-      const oldest = this.oldestFirst(shown.agents)[0];
-      if (oldest && shown.agents.length >= (plan?.capacity ?? 1)) {
-        // No room: this one takes the place of the agent opened longest ago.
-        await showPane(run, { pane: agent.paneId, after: oldest.paneId });
-        await returnToPool(run, { agent: oldest.paneId, name: oldest.name });
-      } else {
-        const after = shown.agents.at(-1)?.paneId ?? state.main.paneId;
-        await showPane(run, { pane: agent.paneId, after });
-      }
-    }
-    const order = this.openOrder().filter((id) => id !== agent.id);
-    store.setMeta(META_OPEN_ORDER, JSON.stringify([...order, agent.id]));
+    if (!agent.open) await this.joinAgent(state, agent, true);
+    this.openedLast(agent.id);
     if (!agent.open) await this.relayout();
     await this.focus(agent.paneId);
+  }
+
+  /**
+   * Brings an agent's pane from the pool into the window, after the agents shown there. With
+   * no room left it takes the place of the agent opened longest ago when it may (`displace`);
+   * otherwise it stays where it is, and the answer is false. The layout is the caller's to apply.
+   */
+  private async joinAgent(
+    state: { main: AgentInfo },
+    agent: AgentInfo,
+    displace: boolean,
+  ): Promise<boolean> {
+    const { run } = this.deps;
+    const shown = await this.shown();
+    const frame = this.frame();
+    const plan = frame
+      ? planLayout({
+          ...(await windowInfo(run)),
+          sizes: frame.sizes,
+          feed: shown.feed !== null,
+          shell: shown.shell !== null,
+          agents: shown.agents.map((other) => other.paneId),
+        })
+      : null;
+    const oldest = this.oldestFirst(shown.agents)[0];
+    if (oldest && shown.agents.length >= (plan?.capacity ?? 1)) {
+      if (!displace) return false;
+      // No room: this one takes the place of the agent opened longest ago.
+      await showPane(run, { pane: agent.paneId, after: oldest.paneId });
+      await returnToPool(run, { agent: oldest.paneId, name: oldest.name });
+    } else {
+      const after = shown.agents.at(-1)?.paneId ?? state.main.paneId;
+      await showPane(run, { pane: agent.paneId, after });
+    }
+    return true;
+  }
+
+  /** Counts an agent as the one opened last. */
+  private openedLast(agentId: string): void {
+    const order = this.openOrder().filter((id) => id !== agentId);
+    this.deps.store.setMeta(META_OPEN_ORDER, JSON.stringify([...order, agentId]));
   }
 
   private async hideAgent(agent: AgentInfo): Promise<void> {
@@ -1016,19 +1192,57 @@ export class Workspace {
   }
 
   /** Applies a lifecycle event reported by a session's hook. Unknown or stopped agents are ignored. */
+  /** Whether a running session leads, the workspace or a part; remembered until it starts again. */
+  private leadingOf(agentId: string): "leader" | "lead" | null {
+    let leading = this.leading.get(agentId);
+    if (leading === undefined) {
+      const standing = this.standing(agentId);
+      leading = standing === "leader" || standing === "lead" ? standing : null;
+      this.leading.set(agentId, leading);
+    }
+    return leading;
+  }
+
   /**
-   * The reminder a leading main session gets after a tool call, when it has done a lot itself
-   * in this turn (`src/shared/nudge.ts`). Nothing for any other session.
+   * Where the count of what this main session and its agents have spent begins: at the start
+   * of the workspace, and again wherever the main session starts over (the same points as the
+   * feed's separator). What the main session had spent by then is not counted.
+   */
+  private startCostCount(mainId: string): void {
+    const { store } = this.deps;
+    store.setMeta(
+      META_COST_EPOCH,
+      JSON.stringify({ at: this.now(), mainSpent: spent(store.spend(mainId)) }),
+    );
+  }
+
+  /** What the main session and the agents started since it began have spent; null when unknown. */
+  private spentThisSession(mainId: string): number | null {
+    const { store } = this.deps;
+    const epoch = parseJson<{ at: number; mainSpent: number }>(store.getMeta(META_COST_EPOCH));
+    const main = store.spend(mainId);
+    const agents = store.spentByAgentsSince(epoch?.at ?? 0);
+    if (main.last === null && agents === 0) return null;
+    return Math.max(0, spent(main) - (epoch?.mainSpent ?? 0)) + agents;
+  }
+
+  /**
+   * The reminder a session that leads gets after a tool call, when it has done a lot itself in
+   * this turn (`src/shared/nudge.ts`): the main session while it leads, and one that leads a
+   * part. Nothing for any other session.
    */
   private nudge(row: AgentRow, event: string, input: Record<string, unknown>): string | undefined {
-    if (row.kind !== "main") return undefined;
+    // A start may follow a change of the config or of what the session is: both are read again.
+    if (event === "SessionStart") {
+      this.leading.delete(row.id);
+      if (row.kind === "main") this.checkCommands = undefined;
+    }
+    const leading = this.leadingOf(row.id);
+    if (leading === null) return undefined;
     // A turn starts with a prompt and ends with Stop; a turn a message wakes has no prompt.
     if (event === "UserPromptSubmit" || event === "Stop") this.nudges.delete(row.id);
-    // A start may follow a change of the config, so the commands are read again.
-    if (event === "SessionStart") this.checkCommands = undefined;
     const finished = event === "PostToolUse" || event === "PostToolUseFailure";
     if (!finished || typeof input.tool_name !== "string") return undefined;
-    if (!parseJson<ResolvedSession>(this.deps.store.getLaunch(row.id))?.leader) return undefined;
     if (this.checkCommands === undefined) {
       // Read once; until it is there the usual commands count.
       this.checkCommands = null;
@@ -1047,7 +1261,7 @@ export class Workspace {
     this.nudges.set(row.id, state);
     if (!kind) return undefined;
     const roles = listRoles(this.roleContext()).map((role) => role.name);
-    return nudgeText(kind, roles);
+    return nudgeText(kind, roles, leading === "lead");
   }
 
   /**
@@ -1127,6 +1341,7 @@ export class Workspace {
       if (note) this.messaging.send(USER, row.name, note);
       // "/clear" in the main session is where the user starts something new.
       if (row.kind === "main" && input.source === "clear") {
+        this.startCostCount(row.id);
         this.feed.add({
           kind: "session",
           agentId: row.id,
@@ -1179,7 +1394,42 @@ export class Workspace {
       ? parseJson<ResolvedSession>(this.deps.store.getLaunch(agentId))
       : undefined;
     const profiles = Object.keys((await this.deps.loadConfig()).profiles);
-    return roleGuideList(guideEntries(this.roleContext(), { except: launch?.role, profiles }));
+    return roleGuideList(
+      guideEntries(this.roleContext(), {
+        except: launch?.role,
+        profiles,
+        leads: launch?.leader === true,
+      }),
+    );
+  }
+
+  /**
+   * Writes the detail a session hands over beside its result into that session's run folder
+   * and returns the path. An earlier report of the same session is kept: the next one gets a
+   * number.
+   */
+  writeReport(agentId: string, text: string): string {
+    const dir = join(this.deps.runDir, "agents", agentId);
+    const file = (n: number) => join(dir, n === 1 ? "report.md" : `report-${n}.md`);
+    let n = 1;
+    while (existsSync(file(n))) n += 1;
+    const write =
+      this.deps.writeFile ??
+      ((path: string, content: string) => {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, content);
+      });
+    write(file(n), text.endsWith("\n") ? text : `${text}\n`);
+    return file(n);
+  }
+
+  /** The id of the running agent a name, an id or a list position stands for; null for none. */
+  async agentId(target: string): Promise<string | null> {
+    try {
+      return this.find(await this.state(), target).id;
+    } catch {
+      return null;
+    }
   }
 
   /** A progress note an agent reports about its own work. */
@@ -1210,6 +1460,13 @@ export class Workspace {
     if (!row) return "";
     const telemetry = parseStatusline(request.data, this.now());
     if (telemetry) this.telemetry.set(request.agentId, telemetry);
+    // Kept with the row, so what a session spent is known after it has ended.
+    if (telemetry?.costUsd != null) {
+      const before = this.deps.store.spend(request.agentId);
+      if (before.last !== telemetry.costUsd) {
+        this.deps.store.setSpend(request.agentId, costAfter(before, telemetry.costUsd));
+      }
+    }
     return sessionLine(row.role, this.telemetry.get(request.agentId) ?? null);
   }
 
@@ -1258,7 +1515,10 @@ export class Workspace {
       const spawner = store.handover(row.id)?.spawnedBy;
       live.push({
         ...row,
-        ...(spawner ? { startedBy: store.getAgentName(spawner) ?? spawner } : {}),
+        ...(spawner
+          ? { startedBy: store.getAgentName(spawner) ?? spawner, startedById: spawner }
+          : {}),
+        ...(this.leadingOf(row.id) === "lead" ? { lead: true as const } : {}),
         telemetry: this.telemetry.get(row.id) ?? null,
         waitingOn: null,
         open: row.kind === "agent" && pane.inWorkspace,
@@ -1324,12 +1584,37 @@ export class Workspace {
       }
     }
 
+    // A part: how far its agents are, what it has cost, and the ones that have ended for it.
+    const finished: FinishedAgent[] = [];
+    for (const agent of live) {
+      if (!agent.lead) continue;
+      const children = store.childrenOf(agent.id);
+      agent.part = {
+        done: children.filter((child) => child.finishedAt !== null).length,
+        total: children.length,
+        costUsd: store.spentUnder(agent.id),
+      };
+      for (const gone of store.finishedUnder(agent.id)) {
+        finished.push({ ...gone, parentId: agent.id });
+      }
+    }
+    const main = live.find((agent) => agent.kind === "main") ?? null;
+    const workflows = workflowRuns(store);
+    const agents = treeOrder({
+      main,
+      agents: live.filter((agent) => agent.kind === "agent"),
+      workflows,
+    });
+    const total = up && main ? this.spentThisSession(main.id) : null;
+
     return {
       projectRoot,
       keyPrefix: this.deps.keyPrefix ?? DEFAULT_KEY_PREFIX,
       up,
-      main: live.find((agent) => agent.kind === "main") ?? null,
-      agents: live.filter((agent) => agent.kind === "agent"),
+      main,
+      agents,
+      ...(finished.length > 0 ? { finished } : {}),
+      ...(total !== null ? { costs: { totalUsd: total } } : {}),
       questions,
       // Only messages from this run of the workspace; older ones belong to sessions that are gone.
       inbox: this.messaging.inbox(
@@ -1337,7 +1622,7 @@ export class Workspace {
         Number(store.getMeta(META_STARTED_AT)) || 0,
         Number(store.getMeta(META_INBOX_CLEARED)) || 0,
       ),
-      workflows: workflowRuns(store),
+      workflows,
       shell,
       feed,
       ...(store.countPendingProposals() > 0 ? { fixes: store.countPendingProposals() } : {}),
@@ -1480,6 +1765,9 @@ export class Workspace {
       main: stored.main,
       overrides: stored.overrides,
       narrowOnly: stored.narrowOnly,
+      spawner: stored.spawner,
+      inherited: stored.inherited,
+      lead: stored.lead,
       roleRun: stored.role ? this.roleRun()[stored.role] : undefined,
       agent,
     };
@@ -1664,6 +1952,51 @@ export class Workspace {
       on: config.main.leader !== false,
       project: ownMain("project", this.roleContext()).leader !== undefined,
     };
+  }
+
+  /** How many sessions may run at a time when work is handed over, as the config is now. */
+  async capsInfo(): Promise<CapsInfo> {
+    const config = await this.deps.loadConfig();
+    const project = ownMain("project", this.roleContext());
+    return {
+      subleaders: config.main.max_subleaders ?? DEFAULT_MAX_SUBLEADERS,
+      workers: config.main.max_workers ?? DEFAULT_MAX_WORKERS,
+      project: {
+        subleaders: project.max_subleaders !== undefined,
+        workers: project.max_workers !== undefined,
+      },
+    };
+  }
+
+  /**
+   * Changes those numbers: `[main] max_subleaders` and `max_workers` in the personal config.
+   * No session is restarted for it: the numbers are read at every start of an agent, so the
+   * next one is held to the new ones, and what runs already is left alone.
+   */
+  async setCaps(request: CapsRequest): Promise<CapsInfo> {
+    const info = await this.capsInfo();
+    const changes: { max_subleaders?: number; max_workers?: number } = {};
+    const take = (
+      key: "max_subleaders" | "max_workers",
+      what: "subleaders" | "workers",
+      value: number | undefined,
+    ) => {
+      if (value === undefined || value === info[what]) return;
+      if (!Number.isInteger(value) || value < 1 || value > 20) {
+        throw new WorkspaceError("Give a whole number from 1 to 20.");
+      }
+      if (info.project[what]) {
+        throw new WorkspaceError(
+          `The project's config.toml sets this ([main] ${key} = ${info[what]}), which wins over your personal one. Change it there.`,
+        );
+      }
+      changes[key] = value;
+    };
+    take("max_subleaders", "subleaders", request.subleaders);
+    take("max_workers", "workers", request.workers);
+    if (Object.keys(changes).length === 0) return info;
+    saveMain(changes, "limits on agents", "user", this.roleContext(), new Date(this.now()));
+    return this.capsInfo();
   }
 
   /**
@@ -1968,6 +2301,7 @@ export class Workspace {
     const { store } = this.deps;
     const row = store.getRunning(agentId);
     if (!row) return;
+    this.leading.delete(agentId);
     const config = await this.deps.loadConfig();
     const stored = this.storedRequest(row);
     const profile = this.profileOf(config, stored);
@@ -2003,6 +2337,7 @@ export class Workspace {
     this.setBlocks(agentId, []);
     store.setActivity(agentId, "starting", null, this.now());
     store.addEvent({ agentId, at: this.now(), event: "Restart", summary: null });
+    if (!resume && row.kind === "main") this.startCostCount(agentId);
     this.feed.add({
       // A main session that starts over without its conversation gets a separator.
       kind: !resume && row.kind === "main" ? "session" : "lifecycle",
@@ -2171,7 +2506,11 @@ export class Workspace {
             // report tool, which that session and the two authors do not get.
             env: {
               ...this.paneEnv(agentId),
+              // The main session while it leads, and a session that leads a part: each has
+              // the tools for leading, the second for its own agents and runs only.
               ...(session.leader ? { DWA_LEADER: "1" } : {}),
+              ...(session.lead ? { DWA_LEAD: "1" } : {}),
+              ...(session.noSpawn ? { DWA_NO_SPAWN: "1" } : {}),
               ...(session.role === SELFHEAL_ROLE ? { DWA_SELFHEAL: "1" } : {}),
               ...(NO_REPORT_ROLES.includes(session.role ?? "") ? { DWA_NO_REPORT: "1" } : {}),
             },
@@ -2186,13 +2525,22 @@ export class Workspace {
     // The list of roles is made here and not kept with the session, so a restart gets the
     // roles as they are now and a role that changes does not make this session out of date.
     const roleGuide =
-      session.roleList || session.leader
-        ? roleGuidePrompt(guideEntries(this.roleContext(), { except: session.role, profiles }))
+      session.roleList || session.leader || session.lead
+        ? roleGuidePrompt(
+            guideEntries(this.roleContext(), {
+              except: session.role,
+              profiles,
+              leads: session.leader === true,
+            }),
+          )
         : undefined;
-    const skillGuide = session.agentSkills
-      ? skillGuidePrompt(skillGuideEntries(session.agentSkills, this.roleContext()))
-      : undefined;
-    const workflowGuide = session.leader ? workflowGuidePrompt(this.workflowList()) : undefined;
+    // A skill that runs as an agent is started with spawn_agent, which such a session lacks.
+    const skillGuide =
+      session.agentSkills && !session.noSpawn
+        ? skillGuidePrompt(skillGuideEntries(session.agentSkills, this.roleContext()))
+        : undefined;
+    const workflowGuide =
+      session.leader || session.lead ? workflowGuidePrompt(this.workflowList()) : undefined;
     write(
       systemPromptPath,
       provider.systemPrompt(name, session, { roleGuide, workflowGuide, skillGuide }),

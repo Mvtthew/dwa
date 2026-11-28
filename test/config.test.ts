@@ -18,7 +18,7 @@ import {
   parseConfig,
   resolveProfile,
 } from "../src/shared/config.ts";
-import { cleanEnv, spawnOrigin } from "../src/shared/env.ts";
+import { callerOrigin, cleanEnv, spawnOrigin } from "../src/shared/env.ts";
 import { type ResolvedSession, resolveSession } from "../src/shared/roles.ts";
 import { SHORTCUTS } from "../src/shared/shortcuts.ts";
 import { buildTmuxConf, menuArgs, tmuxQuote } from "../src/tmux/conf.ts";
@@ -389,6 +389,19 @@ describe("generated session files", () => {
     );
   });
 
+  test("a session that starts no agents is told nothing about starting them", () => {
+    const worker = sessionPrompt("dev", { ...base, denyTools: ["Agent"], noSpawn: true });
+    expect(worker).not.toContain("spawn_agent");
+    expect(worker).not.toContain("list_roles");
+    expect(worker).toContain("- finish_task:");
+    expect(worker).toContain(
+      "You start no sessions either: do the task yourself, and when it needs someone else, say so to the session that started you.",
+    );
+    expect(sessionPrompt("dev", { ...base, denyTools: ["Agent"] })).toContain(
+      "- spawn_agent / stop_agent:",
+    );
+  });
+
   test("the prompt says the built-in subagents are gone only when the session lacks Agent", () => {
     const paragraph = "The built-in Agent tool and its subagents";
     expect(workspacePrompt("dev")).toContain(paragraph);
@@ -437,6 +450,12 @@ describe("spawnOrigin", () => {
     // The user's terminal, the shell pane and the popups.
     expect(spawnOrigin({ DWA_PROJECT: "/p" })).toEqual({});
     expect(spawnOrigin({ DWA_AGENT_ID: "" })).toEqual({});
+  });
+
+  test("ending, restarting and cancelling from inside a session name the session that asks", () => {
+    expect(callerOrigin({ DWA_AGENT_ID: "a1", DWA_PROJECT: "/p" })).toEqual({ from: "a1" });
+    expect(callerOrigin({ DWA_PROJECT: "/p" })).toEqual({});
+    expect(callerOrigin({ DWA_AGENT_ID: "" })).toEqual({});
   });
 });
 

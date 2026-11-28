@@ -55,6 +55,17 @@ describe("the roles a session can hand work to", () => {
     expect(names("developer")).toEqual(["bare", "explore", "runner"]);
   });
 
+  test("a role that leads a part is listed for the main leader only", () => {
+    const files = {
+      ...FILES,
+      [`${ROLES}/part.toml`]: 'description = "Leads a part."\nlead = true',
+    };
+    const names = (leads?: boolean) =>
+      guideEntries(context(files), { leads }).map((entry) => entry.name);
+    expect(names()).not.toContain("part");
+    expect(names(true)).toContain("part");
+  });
+
   test("a role on one line stays on the name's line, a longer one goes beneath it", () => {
     expect(roleGuidePrompt(guideEntries(context(FILES)))).toBe(
       [

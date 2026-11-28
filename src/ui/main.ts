@@ -88,8 +88,15 @@ export async function runUi(view: UiView, projectRoot: string): Promise<never> {
     view === "agents"
       ? createAgentsView(renderer, {
           toggle: (agentId) => post("/agents/toggle", { target: agentId }),
+          openGroup: (agentId) => post("/agents/open-group", { target: agentId }),
           close: () => post("/agents/close"),
           tools: (agentId) => post("/popup", { kind: "tools", subject: agentId }),
+          // The user's own doing: no session is named as the one that asks.
+          stop: (agentId) => post("/agents/stop", { target: agentId }),
+          restart: (agentId) => post("/agents/restart", { target: agentId }),
+          questions: () => post("/popup", { kind: "questions" }),
+          run: (runId) => post("/popup", { kind: "design", subject: `run:${runId}` }),
+          main: () => post("/focus"),
         })
       : view === "topbar"
         ? createTopbarView(renderer, (action, x) => {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import pkg from "../../package.json" with { type: "json" };
 import { APP_NAME } from "../shared/constants.ts";
-import { cleanEnv, spawnOrigin } from "../shared/env.ts";
+import { callerOrigin, cleanEnv, spawnOrigin } from "../shared/env.ts";
 import { findProjectRoot, runDir, tmuxSocketName } from "../shared/paths.ts";
 import type { AgentInfo, WorkspaceState } from "../shared/protocol.ts";
 import { tmuxArgv } from "../tmux/driver.ts";
@@ -234,6 +234,7 @@ async function agentCommand(projectRoot: string, args: string[]): Promise<number
       const { applied } = await call<{ applied: string }>(projectRoot, "POST", "/agents/restart", {
         target,
         when,
+        ...callerOrigin(process.env),
       });
       console.log(
         applied === "pending"
@@ -243,7 +244,10 @@ async function agentCommand(projectRoot: string, args: string[]): Promise<number
       return 0;
     }
     case "stop": {
-      const agent = await call<AgentInfo>(projectRoot, "POST", "/agents/stop", { target });
+      const agent = await call<AgentInfo>(projectRoot, "POST", "/agents/stop", {
+        target,
+        ...callerOrigin(process.env),
+      });
       console.log(`Stopped agent ${agent.name}.`);
       return 0;
     }

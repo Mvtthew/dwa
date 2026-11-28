@@ -70,6 +70,11 @@ effort = "medium"       # low, medium, high, xhigh or max
 # reads and searches, edits to several files, web lookups, or a test, build or lint command.
 # Name the commands that count as checks here when the usual ones do not fit; [] for none.
 # check_commands = ["bun test", "bun run check"]
+# A larger job it splits into parts, each led by a session of a role with lead = true, which
+# starts its own agents. How many run at a time (also set in the leader mode popup, without a
+# restart): sessions that lead a part, and agents of each leading session, the main one included.
+# max_subleaders = 3
+# max_workers = 4
 
 # What every session gets unless its role says otherwise. A role's own value wins, and a value
 # given for one agent or workflow step wins over the role.

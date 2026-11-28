@@ -2,6 +2,7 @@
 // and the three ways to save a change. Rows and requests only, like the other screens.
 import type {
   Applied,
+  CapsInfo,
   LeaderInfo,
   LeaderResult,
   RefreshResult,
@@ -88,6 +89,7 @@ function from(origin: string | undefined): string {
   if (origin === "personal defaults") return "from your personal [defaults]";
   if (origin === "run") return "saved for this role until the workspace stops";
   if (origin === "session") return "set when this session was started";
+  if (origin === "lead") return "taken away with the session that leads its part";
   if (origin === "agent") return "changed for this session";
   return `from ${origin}`;
 }
@@ -400,11 +402,61 @@ export async function toolsPickScreen(api: WizardApi): Promise<Screen> {
  * The leader mode switch: what it means, and the restart of the main session that makes it
  * take effect. The setting goes into the personal config.
  */
+/**
+ * The rows of the leader mode screen for how many sessions run at a time, and the values they
+ * start with. A number the project's config sets is said, not asked for.
+ */
+function capsRows(api: WizardApi, caps: CapsInfo): { rows: Row[]; values: Values } {
+  const fixed = (key: string, value: number): Row => ({
+    kind: "note",
+    text: `${value}, set in the project's .dwa/config.toml ([main] ${key}); change it there.`,
+  });
+  const number = (text: string | undefined, now: number): number => {
+    const value = Number((text ?? "").trim() || now);
+    if (!Number.isInteger(value) || value < 1 || value > 20) {
+      throw new Error("Give a whole number from 1 to 20.");
+    }
+    return value;
+  };
+  const save = async (values: Values): Promise<Outcome> => {
+    const result = await api.call<CapsInfo>("POST", "/main/caps", {
+      subleaders: caps.project.subleaders ? undefined : number(values.subleaders, caps.subleaders),
+      workers: caps.project.workers ? undefined : number(values.workers, caps.workers),
+    });
+    return {
+      to: doneScreen("Limits saved", [
+        `At most ${result.subleaders} ${result.subleaders === 1 ? "session that leads" : "sessions that lead"} a part, and ${result.workers} ${result.workers === 1 ? "agent" : "agents"} for each leading session.`,
+        "Saved in your personal config. They hold from the next agent that is started; nothing was restarted.",
+      ]),
+    };
+  };
+  const both = caps.project.subleaders && caps.project.workers;
+  return {
+    rows: [
+      { kind: "heading", text: "How many run at a time" },
+      {
+        kind: "note",
+        text: "A start beyond these is refused, and the session that asked is told what is running.\nThe steps of a workflow and the agents you start yourself are not counted.",
+      },
+      caps.project.subleaders
+        ? fixed("max_subleaders", caps.subleaders)
+        : { kind: "input", key: "subleaders", label: "Sessions that lead a part" },
+      caps.project.workers
+        ? fixed("max_workers", caps.workers)
+        : { kind: "input", key: "workers", label: "Agents of each leading session" },
+      ...(both ? [] : [{ kind: "button", label: "Save the limits", run: save } as Row]),
+    ],
+    values: { subleaders: String(caps.subleaders), workers: String(caps.workers) },
+  };
+}
+
 export async function leaderScreen(api: WizardApi): Promise<Screen> {
-  const [info, state] = await Promise.all([
+  const [info, state, caps] = await Promise.all([
     api.call<LeaderInfo>("GET", "/main/leader"),
     api.call<WorkspaceState>("GET", "/state"),
+    api.call<CapsInfo>("GET", "/main/caps"),
   ]);
+  const limits = capsRows(api, caps);
   const title = `Leader mode: ${info.on ? "on" : "off"}`;
   const what = info.on
     ? "The main session leads: it hands work to agents and keeps the conversation with you,\nthe plan and the results. Off, it does the work itself, as an ordinary session."
@@ -419,8 +471,10 @@ export async function leaderScreen(api: WizardApi): Promise<Screen> {
           tone: "attention",
           text: "The project's .dwa/config.toml sets this ([main] leader), which wins over your\npersonal setting. Change it there.",
         },
+        ...limits.rows,
         close,
       ],
+      values: limits.values,
     };
   }
   const main = state.main;
@@ -452,7 +506,9 @@ export async function leaderScreen(api: WizardApi): Promise<Screen> {
         tone: "good",
         run: () => send(),
       },
+      ...limits.rows,
       close,
     ],
+    values: limits.values,
   };
 }

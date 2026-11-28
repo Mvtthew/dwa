@@ -4,16 +4,18 @@ import { contextText } from "../src/shared/context.ts";
 import type { AgentInfo, WorkflowRunInfo, WorkspaceState } from "../src/shared/protocol.ts";
 import { createAgentsView } from "../src/ui/agents.ts";
 import {
-  agentsHeader,
+  agentsRange,
   agentsSummary,
   bar,
   formatKey,
   moveCursor,
   percentTone,
   statusModel,
-  tiles,
+  type TreeRow,
   topbarHit,
   topbarModel,
+  tree,
+  treeLines,
   untilReset,
   workflowLine,
   wrapAll,
@@ -22,7 +24,27 @@ import { createStatusView } from "../src/ui/status.ts";
 import { createTopbarView } from "../src/ui/topbar.ts";
 
 const noActions = { run() {}, version: "1.2.3" };
-const quiet = { toggle() {}, close() {}, tools() {} };
+const quiet = {
+  toggle() {},
+  openGroup() {},
+  close() {},
+  tools() {},
+  stop() {},
+  restart() {},
+  questions() {},
+  run() {},
+  main() {},
+};
+
+/** The rows that stand for running agents, without the main session's. */
+function agentRows(state: WorkspaceState): TreeRow[] {
+  return tree(state).filter((row) => row.position !== undefined);
+}
+
+/** A row as the pane draws it at `width` columns of text, marks left out. */
+function drawn(row: TreeRow, width: number): string[] {
+  return treeLines(row, width).map((line) => line.map((seg) => seg.text).join(""));
+}
 
 function agent(name: string, overrides: Partial<AgentInfo> = {}): AgentInfo {
   return {
@@ -75,12 +97,13 @@ const telemetry = {
 };
 
 describe("model", () => {
-  test("agentsHeader shows a range only when the list does not fit", () => {
-    expect(agentsHeader(0)).toBe("AGENTS 0");
-    expect(agentsHeader(12)).toBe("AGENTS 12");
-    expect(agentsHeader(15)).toBe("AGENTS 1–12 of 15");
-    expect(agentsHeader(15, 2)).toBe("AGENTS 3–14 of 15");
-    expect(agentsHeader(15, 9)).toBe("AGENTS 4–15 of 15");
+  test("the title shows a range only when the rows do not fit", () => {
+    const rows = tree(workspace(Array.from({ length: 15 }, (_, i) => agent(`a${i + 1}`))));
+    expect(agentsRange(tree(workspace([])), 0, 36)).toBe("AGENTS 0");
+    // The main session's row and fifteen agents: sixteen lines.
+    expect(agentsRange(rows, 0, 36)).toBe("AGENTS 15");
+    expect(agentsRange(rows, 0, 10)).toBe("AGENTS 1–9 of 15");
+    expect(agentsRange(rows, 6, 10)).toBe("AGENTS 6–15 of 15");
   });
 
   test("moveCursor stays inside the list", () => {
@@ -113,8 +136,8 @@ describe("model", () => {
     ]);
   });
 
-  test("tiles number the agents and hide a role equal to the name", () => {
-    const result = tiles(
+  test("the rows number the agents and hide a role equal to the name", () => {
+    const result = agentRows(
       workspace([
         agent("explore", { role: "explore", activity: "working", detail: "Bash" }),
         agent("dev-2", { role: "developer", activity: "needs_user", open: true }),
@@ -126,7 +149,7 @@ describe("model", () => {
     ]);
   });
 
-  test("a tile carries what the session may use, in short lines", () => {
+  test("a row carries what the session may use, in short lines", () => {
     const capabilities = {
       denyTools: ["Edit", "Write"],
       allow: [],
@@ -136,7 +159,7 @@ describe("model", () => {
       skills: ["review"],
       memory: false,
     };
-    const [limited, open, old] = tiles(
+    const [limited, open, old] = agentRows(
       workspace([
         agent("rev", { capabilities }),
         agent("dev", {
@@ -228,7 +251,7 @@ describe("questions and messages", () => {
   };
 
   test("an agent that asked the user is shown as asking, one waiting on an agent as waiting", () => {
-    const result = tiles(
+    const result = agentRows(
       workspace([
         agent("dev", { activity: "working", detail: "mcp__dwa__ask", waitingOn: "user" }),
         agent("rev", { activity: "working", detail: "mcp__dwa__ask", waitingOn: "dev" }),
@@ -362,10 +385,10 @@ describe("panes", () => {
     expect(frame).toContain("AGENTS 2");
     // The counts under the title: only the states some agent is in.
     expect(frame).toContain("1 needs you · 1 working");
-    expect(frame).toContain("1 explore");
-    expect(frame).toContain("● working · Bash");
-    expect(frame).toContain("▸2 dev developer");
-    expect(frame).toContain("◆ needs you · permission: Ba…");
+    // The main session is the first row; an agent takes one line, its state at the right.
+    expect(frame).toContain("main  ○ idle");
+    expect(frame).toMatch(/1 explore +● Bash/);
+    expect(frame).toMatch(/▸2 dev {2}developer +◆ needs you/);
   });
 
   test("the agents pane keeps what the selected agent may use on its last rows", async () => {
@@ -375,10 +398,13 @@ describe("panes", () => {
     await harness.renderOnce();
     const lines = harness.captureCharFrame().trimEnd().split("\n");
     expect(lines.length).toBe(60);
-    expect(lines[59]).toContain("enter: show / hide");
+    expect(lines.slice(58).join(" ").replace(/\s+/g, " ")).toContain(
+      "enter: show / hide · t: tools · s: stop · r: restart",
+    );
     expect(lines[1]).toContain("2 idle");
-    expect(lines[3]).toContain("1 explore");
-    expect(lines[6]).toContain("2 dev");
+    expect(lines[3]).toContain("main");
+    expect(lines[4]).toContain("▌ 1 explore");
+    expect(lines[5]).toContain("2 dev");
   });
 
   test("the status pane shows the status alone, and a click on it does nothing", async () => {
@@ -412,10 +438,15 @@ describe("panes", () => {
     const opened: string[] = [];
     const tooled: string[] = [];
     let closed = 0;
+    const stopped: string[] = [];
+    const restarted: string[] = [];
     const view = createAgentsView(harness.renderer, {
+      ...quiet,
       toggle: (id) => opened.push(id),
       close: () => closed++,
       tools: (id) => tooled.push(id),
+      stop: (id) => stopped.push(id),
+      restart: (id) => restarted.push(id),
     });
     view.update(workspace([agent("a"), agent("b"), agent("c")]), NOW);
     await harness.renderOnce();
@@ -430,9 +461,23 @@ describe("panes", () => {
     expect(opened).toEqual(["id-b", "id-c"]);
     expect(tooled).toEqual(["id-b"]);
     expect(closed).toBe(1);
+
+    // Stopping and restarting ask first; any key but y leaves the agent alone.
+    harness.mockInput.pressKey("s");
+    await harness.renderOnce();
+    expect(harness.captureCharFrame()).toContain("Stop c?");
+    harness.mockInput.pressKey("n");
+    harness.mockInput.pressKey("r");
+    await harness.renderOnce();
+    expect(harness.captureCharFrame()).toContain("Restart c?");
+    harness.mockInput.pressKey("y");
+    harness.mockInput.pressKey("s");
+    harness.mockInput.pressKey("y");
+    expect(restarted).toEqual(["id-c"]);
+    expect(stopped).toEqual(["id-c"]);
   });
 
-  test("clicking a tile shows or hides that agent", async () => {
+  test("clicking a row shows or hides that agent", async () => {
     const harness = await setup(34, 20);
     const opened: string[] = [];
     const view = createAgentsView(harness.renderer, {
@@ -484,60 +529,229 @@ describe("panes", () => {
     expect(frame).toContain("dwa 1.2.3");
   });
 
-  test("more than twelve agents shows a range and scrolls to the cursor", async () => {
+  test("more rows than fit show a range and scroll to the cursor", async () => {
     const harness = await setup(34, 45);
     const view = createAgentsView(harness.renderer, quiet);
-    const many = Array.from({ length: 15 }, (_, i) => agent(`agent${i + 1}`));
+    const many = Array.from({ length: 40 }, (_, i) => agent(`agent${i + 1}`));
+    view.update(workspace(many), NOW);
+    await harness.renderOnce();
     view.update(workspace(many), NOW);
     await harness.renderOnce();
     let frame = harness.captureCharFrame();
-    expect(frame).toContain("AGENTS 1–12 of 15");
-    expect(frame).toContain("12 agent12");
-    expect(frame).not.toContain("13 agent13");
+    expect(frame).toContain("AGENTS 1–35 of 40");
+    expect(frame).toContain("35 agent35");
+    expect(frame).not.toContain("36 agent36");
 
-    for (let i = 0; i < 14; i++) harness.mockInput.pressKey("j");
+    for (let i = 0; i < 39; i++) harness.mockInput.pressKey("j");
     await harness.renderOnce();
     view.update(workspace(many), NOW);
     await harness.renderOnce();
     frame = harness.captureCharFrame();
-    expect(frame).toContain("15 agent15");
-    expect(frame).toContain("AGENTS 4–15 of 15");
+    expect(frame).toContain("40 agent40");
+    expect(frame).toContain("AGENTS 5–40 of 40");
+  });
+});
+
+describe("the agents pane as a tree", () => {
+  let dispose: (() => void) | undefined;
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
   });
 
-  test("the status pane shows figures, N/A for missing ones, and who needs the user", async () => {
-    const harness = await setup(30, 30);
-    const view = createStatusView(harness.renderer, noActions);
-    view.update(
-      workspace([agent("dev", { activity: "needs_user", detail: "permission: Bash" })], {
-        telemetry,
-        activity: "working",
-        detail: "Read",
-      }),
-      NOW,
-    );
-    await harness.renderOnce();
-    let frame = harness.captureCharFrame();
-    expect(frame).toContain("MAIN");
-    expect(frame).toContain("● working");
-    expect(frame).not.toContain("Read");
-    expect(frame).toContain("Opus 5.5 · $0.70");
-    // Each meter says its value once, at the right of its title, over a thin bar.
-    expect(frame).toContain(`context${" ".repeat(13)}41%/200k`);
-    expect(frame).toContain("━".repeat(11) + "─".repeat(17));
-    expect(frame).toContain(`5 hours  in 2h 5m${" ".repeat(8)}19%`);
-    expect(frame).toContain(`7 days  in 2d 14h${" ".repeat(8)}92%`);
-    expect(frame).not.toContain("█");
-    expect(frame).toContain("NEEDS YOU");
-    expect(frame).toContain("◆ dev");
-    expect(frame).toContain("dwa 1.2.3");
-    expect(frame).not.toContain("QUESTIONS");
+  /** The main session with two parts, its own agent and one the user started. */
+  function parts(): WorkspaceState {
+    const main = "id-main";
+    return {
+      ...workspace(
+        [
+          agent("api", {
+            role: "lead",
+            lead: true,
+            startedById: main,
+            activity: "working",
+            part: { done: 2, total: 3, costUsd: null },
+          }),
+          agent("api-dev", { startedById: "id-api", activity: "working", detail: "Edit" }),
+          agent("api-tests", { startedById: "id-api", activity: "working", detail: "Bash" }),
+          agent("lint", {
+            role: "runner",
+            startedById: main,
+            activity: "working",
+            detail: "Bash",
+          }),
+          agent("scratch"),
+        ],
+        { activity: "working", telemetry: { ...telemetry, contextPercent: 31 } },
+      ),
+    };
+  }
 
-    view.update(workspace([]), NOW);
+  test("draws who works for whom, a part on two lines and an agent on one", () => {
+    const lines = tree(parts()).flatMap((row) => drawn(row, 28));
+    expect(lines).toEqual([
+      "main  ● working  ctx 31%",
+      "├ 1 api  lead",
+      "│ │  ● working · 2 of 3 done",
+      "│ ├ 2 api-dev         ● Edit",
+      "│ └ 3 api-tests       ● Bash",
+      "└ 4 lint  runner      ● Bash",
+      "5 scratch             ○ idle",
+    ]);
+    // An agent that waits for another one says for whom.
+    const waiting = tree(workspace([agent("d2", { activity: "working", waitingOn: "docs" })]));
+    expect(drawn(waiting[1] as TreeRow, 28)).toEqual(["1 d2                  ◷ docs"]);
+    // One column less and the count is said shorter, not cut.
+    expect(drawn(tree(parts())[1] as TreeRow, 27)[1]).toBe("│ │  ● working · 2/3");
+  });
+
+  test("a part shows how full its context is and what it has cost, an ended agent its result", () => {
+    const state = parts();
+    const api = state.agents[0] as AgentInfo;
+    api.telemetry = { ...telemetry, contextPercent: 74 };
+    api.part = { done: 2, total: 3, costUsd: 1.234 };
+    state.finished = [
+      {
+        id: "x",
+        name: "api-explore",
+        role: "explore",
+        parentId: "id-api",
+        result: "Found the parser.",
+      },
+      { id: "y", name: "api-old", role: null, parentId: "id-api", result: null },
+    ];
+    const rows = tree(state);
+    expect(rows.slice(1, 5).flatMap((row) => drawn(row, 30))).toEqual([
+      "├ 1 api  lead        74% $1.23",
+      "│ │  ● working · 2 of 3 done",
+      "│ ├ ✓ api-explore  Found the …",
+      "│ ├ – api-old",
+      "│ ├ 2 api-dev           ● Edit",
+    ]);
+    // A context that is getting full stands out; the ended agents have no number and no session.
+    const figures = treeLines(rows[1] as TreeRow, 30)[0]?.find((seg) => seg.text === "74%");
+    expect(figures?.tone).toBe("attention");
+    expect(rows.slice(2, 4).map((row) => [row.kind, row.position, row.agentId])).toEqual([
+      ["finished", undefined, undefined],
+      ["finished", undefined, undefined],
+    ]);
+    // What ends with a part when it is stopped.
+    expect(rows[1]?.workers).toEqual(["api-dev", "api-tests"]);
+    expect(rows[0]?.workers).toEqual(["api", "api-dev", "api-tests", "lint"]);
+  });
+
+  test("a workflow run is a group under whoever started it", () => {
+    const state = parts();
+    const step = (id: string, stepState: "done" | "running", agentId: string | null) => ({
+      id,
+      state: stepState,
+      attempt: 1,
+      dependsOn: [],
+      agent: id,
+      agentId,
+      result: null,
+      error: null,
+      needsAttention: false,
+    });
+    state.agents.push(agent("build", { activity: "working", detail: "Edit" }));
+    state.workflows = [
+      {
+        id: 3,
+        name: "feature",
+        input: "",
+        state: "running",
+        startedBy: "api",
+        startedById: "id-api",
+        createdAt: NOW,
+        finishedAt: null,
+        steps: [step("explore", "done", null), step("build", "running", "id-build")],
+      },
+    ];
+    const rows = tree(state);
+    const at = rows.findIndex((row) => row.kind === "workflow");
+    expect(rows.slice(at, at + 2).flatMap((row) => drawn(row, 30))).toEqual([
+      "│ └ #3 feature",
+      "│   │  ● running · 1/2",
+      "│   └ 6 build           ● Edit",
+    ]);
+  });
+
+  test("a narrow pane keeps the tree with less: one column a level, then none", () => {
+    const rows = tree(parts());
+    expect(rows.flatMap((row) => drawn(row, 20))).toEqual([
+      "main  ●  ctx 31%",
+      "├1 api  lead",
+      "││ ● · 2/3",
+      "│├2 api-dev        ●",
+      "│└3 api-tests      ●",
+      "└4 lint  runner    ●",
+      "5 scratch          ○",
+    ]);
+    expect(rows.flatMap((row) => drawn(row, 10))).toEqual([
+      "main  ●",
+      " 1 api",
+      "  ● · 2/3",
+      "  2 api… ●",
+      "  3 api… ●",
+      " 4 lint  ●",
+      "5 scrat… ○",
+    ]);
+    for (const width of [10, 12, 16, 20, 24, 32, 46]) {
+      for (const line of rows.flatMap((row) => drawn(row, width))) {
+        expect(line.length).toBeLessThanOrEqual(width);
+      }
+    }
+  });
+
+  test("the pane shows the tree, opens a part with its agents and names who stops with it", async () => {
+    const harness = await createTestRenderer({ width: 34, height: 30 });
+    dispose = () => harness.renderer.destroy();
+    const calls: string[] = [];
+    const view = createAgentsView(harness.renderer, {
+      ...quiet,
+      toggle: (id) => calls.push(`toggle ${id}`),
+      openGroup: (id) => calls.push(`group ${id}`),
+      stop: (id) => calls.push(`stop ${id}`),
+      questions: () => calls.push("questions"),
+      main: () => calls.push("main"),
+    });
+    const state = parts();
+    state.questions = [
+      {
+        id: 7,
+        from: "api",
+        to: "user",
+        fromId: "id-api",
+        toId: "user",
+        question: "Which one?",
+        options: [],
+        createdAt: NOW,
+      },
+    ];
+    (state.agents[0] as AgentInfo).waitingOn = "user";
+    view.update(state, NOW);
     await harness.renderOnce();
-    frame = harness.captureCharFrame();
-    expect(frame).toContain("model N/A · cost N/A");
-    expect(frame).toContain("N/A");
-    expect(frame).not.toContain("NEEDS YOU");
+    const lines = harness.captureCharFrame().split("\n");
+    expect(lines[3]).toContain("main  ● working  ctx 31%");
+    expect(lines[4]).toContain("▌ ├ 1 api  lead");
+    expect(lines[5]).toContain("│ │  ◆ asks you · 2 of 3 done");
+    expect(lines[6]).toMatch(/│ ├ 2 api-dev +● Edit/);
+    expect(lines[9]).toMatch(/5 scratch +○ idle/);
+
+    // Enter on a part that is not shown brings its agents with it; q goes to its question.
+    harness.mockInput.pressEnter();
+    harness.mockInput.pressKey("q");
+    harness.mockInput.pressKey("s");
+    await harness.renderOnce();
+    expect(harness.captureCharFrame().replace(/\s+/g, " ")).toContain(
+      "Stop api and its 2 agents (api-dev, api-tests)?",
+    );
+    harness.mockInput.pressKey("y");
+    harness.mockInput.pressKey("k");
+    harness.mockInput.pressEnter();
+    harness.mockInput.pressKey("s");
+    harness.mockInput.pressKey("y");
+    expect(calls).toEqual(["group id-api", "questions", "stop id-api", "main"]);
   });
 });
 

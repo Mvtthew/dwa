@@ -111,6 +111,29 @@ export function sessionLine(role: string | null, telemetry: Telemetry | null): s
   return parts.filter((part) => part !== null && part !== "").join(" · ");
 }
 
+/** What a session has spent, as it is stored: see `costAfter`. */
+export interface Spend {
+  /** What it had spent before each time its own count started again. */
+  base: number;
+  /** Its own count as last reported; null before the first report. */
+  last: number | null;
+}
+
+/**
+ * The stored spend after the session reported `reported` as its total. The Claude command's
+ * count is taken as it comes, and one that is lower than the last one has started again (a
+ * restart, a cleared conversation): what was counted before is kept in `base`, so nothing
+ * spent is lost and nothing is counted twice.
+ */
+export function costAfter(prev: Spend, reported: number): Spend {
+  const restarted = prev.last !== null && reported < prev.last;
+  return { base: restarted ? prev.base + (prev.last ?? 0) : prev.base, last: reported };
+}
+
+export function spent(spend: Spend): number {
+  return spend.base + (spend.last ?? 0);
+}
+
 /** Picks the fields dwa shows out of the statusline JSON Claude Code sends every few seconds. */
 export function parseStatusline(data: unknown, now: number): Telemetry | null {
   if (typeof data !== "object" || data === null) return null;

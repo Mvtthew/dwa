@@ -8,6 +8,7 @@ import type {
   UpRequest,
 } from "../shared/protocol.ts";
 import {
+  type CapsRequest,
   FEED_CLEAR_SCOPES,
   type FixDecision,
   type LeaderRequest,
@@ -118,6 +119,8 @@ export function startServer(options: ServerOptions) {
       }
       case "POST /agents/open":
         return json(await workspace.open(requireTarget(await body(request))));
+      case "POST /agents/open-group":
+        return json(await workspace.openGroup(requireTarget(await body(request))));
       case "POST /agents/toggle":
         return json(await workspace.toggle(requireTarget(await body(request))));
       case "POST /shell/toggle":
@@ -170,6 +173,10 @@ export function startServer(options: ServerOptions) {
         );
       case "POST /tools":
         return json(await workspace.saveTools(await body<ToolsSaveRequest>(request)));
+      case "GET /main/caps":
+        return json(await workspace.capsInfo());
+      case "POST /main/caps":
+        return json(await workspace.setCaps(await body<CapsRequest>(request)));
       case "GET /main/leader":
         return json(await workspace.leaderInfo());
       case "POST /main/leader":
@@ -178,6 +185,10 @@ export function startServer(options: ServerOptions) {
         return json(await workspace.refresh(await body<RefreshRequest>(request)));
       case "POST /agents/restart": {
         const input = await body<{ target?: string; when?: RestartWhen; from?: string }>(request);
+        if (input.from !== undefined) {
+          const id = await workspace.agentId(requireTarget(input));
+          if (id !== null) delegation.mayControl(input.from, id);
+        }
         return json({
           applied: await workspace.restart(requireTarget(input), input.when, input.from),
         });
@@ -185,21 +196,26 @@ export function startServer(options: ServerOptions) {
       case "POST /agents/stop": {
         const input = await body<{ target?: unknown; from?: string }>(request);
         const target = requireTarget(input);
-        try {
-          delegation.expectStop(messaging.resolve(target), sender(input.from));
-        } catch {
-          // Not a running agent's name or id; stopping it says what is wrong.
-        }
-        return json(await workspace.stop(target));
+        // The same way stopping finds it: by name, id or list position. Stopped by its id,
+        // so the one that was checked is the one that ends.
+        const id = await workspace.agentId(target);
+        if (id === null) return json(await workspace.stop(target));
+        delegation.mayControl(sender(input.from), id);
+        delegation.expectStop(id, sender(input.from));
+        return json(await workspace.stop(id));
       }
       case "POST /agents/outcome": {
         const input = await body<{ target?: unknown; from?: string }>(request);
         return json({ message: delegation.outcome(requireTarget(input), sender(input.from)) });
       }
       case "POST /agents/finish": {
-        const input = await body<{ agentId?: string; result?: string }>(request);
+        const input = await body<{ agentId?: string; result?: string; report?: string }>(request);
         return json({
-          message: await delegation.finish(text(input.agentId, "agentId"), input.result ?? ""),
+          message: await delegation.finish(
+            text(input.agentId, "agentId"),
+            input.result ?? "",
+            typeof input.report === "string" ? input.report : undefined,
+          ),
         });
       }
       case "POST /focus":
@@ -274,8 +290,8 @@ export function startServer(options: ServerOptions) {
         return json(workflows.status(Number(input.id)));
       }
       case "POST /workflows/cancel": {
-        const input = await body<{ id?: unknown }>(request);
-        return json(await workflows.cancel(Number(input.id)));
+        const input = await body<{ id?: unknown; from?: string }>(request);
+        return json(await workflows.cancel(Number(input.id), input.from));
       }
       case "POST /workflows/definition": {
         const input = await body<{ id?: unknown }>(request);

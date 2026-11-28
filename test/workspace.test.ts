@@ -403,6 +403,36 @@ describe("agents", () => {
     expect(state.focused).toBe(b.id);
   });
 
+  test("a part is shown with the agents that work for it, as far as there is room", async () => {
+    tmux.size = { width: 420, height: 70 };
+    roles = { lead: "lead = true" };
+    await workspace.up();
+    await workspace.spawn({ name: "other" });
+    const api = await workspace.spawn({ name: "api", role: "lead", task: "x", from: "id-1" });
+    const workers: Awaited<ReturnType<typeof workspace.spawn>>[] = [];
+    for (const name of ["w1", "w2", "w3", "w4"]) {
+      const worker = await workspace.spawn({ name, role: "explore", task: "x", from: api.id });
+      workspace.hook({ agentId: worker.id, event: "UserPromptSubmit", input: {} });
+      workers.push(worker);
+    }
+    // One that is not at work stays where it is.
+    workspace.hook({ agentId: workers[1]?.id ?? "", event: "Stop", input: {} });
+    await workspace.open("other");
+    const shown = async () =>
+      (await workspace.state()).agents.filter((agent) => agent.open).map((agent) => agent.name);
+
+    // Four fit: the one shown already, the part, and two of the three at work.
+    const opened = await workspace.openGroup("api");
+    expect(opened).toMatchObject({ name: "api", open: true });
+    expect(await shown()).toEqual(["api", "w1", "w3", "other"]);
+    expect((await workspace.state()).focused).toBe(api.id);
+    // Only the part itself takes another's place: with the window full, it alone comes in.
+    await workspace.close("api");
+    await workspace.open("w4");
+    await workspace.openGroup("api");
+    expect(await shown()).toEqual(["api", "w1", "w3", "w4"]);
+  });
+
   test("a wide window shows several agents right of main, two to a column", async () => {
     tmux.size = { width: 420, height: 70 };
     const { main } = await workspace.up();
@@ -1070,6 +1100,56 @@ skills = ["review", "house-style"]
     expect(reads(explore.id, 12).every((context) => context === undefined)).toBe(true);
   });
 
+  test("a session that leads a part gets the instructions, lists, tools and reminders for it", async () => {
+    roles = { explore: 'description = "Reads the code."', lead: "lead = true", runner: "" };
+    await workspace.up();
+    const part = await workspace.spawn({ role: "lead", task: "Do the API.", from: "id-1" });
+    const prompt = files.get(`/project/.dwa/run/agents/${part.id}/prompt.md`) ?? "";
+    expect(prompt).toContain("# Leading a part of the work");
+    expect(prompt).not.toContain("# Leading the work");
+    expect(prompt).toContain("# Roles you can hand work to");
+    expect(prompt).toContain("- explore: Reads the code.");
+    expect(prompt).not.toContain("Do quick searches and reads yourself.");
+    const env = (agentId: string) =>
+      JSON.parse(files.get(`/project/.dwa/run/agents/${agentId}/mcp.json`) ?? "{}").mcpServers.dwa
+        .env;
+    expect(env(part.id)).toMatchObject({ DWA_LEAD: "1" });
+    expect(env(part.id).DWA_LEADER).toBeUndefined();
+    expect(env(part.id).DWA_NO_SPAWN).toBeUndefined();
+    const task = (await workspace.state()).agents[0]?.task ?? "";
+    expect(task).toContain('"main" started you to lead this part of a larger job');
+    expect(task).toContain("You start agents for the part yourself.");
+    expect(task).not.toContain("do not start agents of your own");
+
+    // The roles the main leader is given include the one that leads; a part's list does not.
+    expect(files.get("/project/.dwa/run/agents/id-1/prompt.md")).toContain("- lead");
+    expect(prompt).not.toContain("- lead");
+
+    const worker = await workspace.spawn({ role: "explore", task: "Look.", from: part.id });
+    const own = files.get(`/project/.dwa/run/agents/${worker.id}/prompt.md`) ?? "";
+    expect(own).not.toContain("# Leading");
+    expect(own).not.toContain("spawn_agent");
+    expect(env(worker.id)).toMatchObject({ DWA_NO_SPAWN: "1" });
+    expect(env(worker.id).DWA_LEAD).toBeUndefined();
+
+    const reads = (agentId: string, count: number) =>
+      Array.from(
+        { length: count },
+        () =>
+          workspace.hook({
+            agentId,
+            event: "PostToolUse",
+            input: { tool_name: "Read", tool_input: {} },
+          }).context,
+      );
+    const first = reads(part.id, 8);
+    expect(first.slice(0, 7).every((context) => context === undefined)).toBe(true);
+    expect(first[7]).toContain("You lead this part of the work:");
+    expect(reads(worker.id, 12).every((context) => context === undefined)).toBe(true);
+    const mine = await workspace.spawn({ role: "lead" });
+    expect(reads(mine.id, 12).every((context) => context === undefined)).toBe(true);
+  });
+
   test("a main session that does not lead is not reminded", async () => {
     config = { ...config, main: { leader: false } };
     await workspace.up();
@@ -1329,6 +1409,84 @@ describe("live state", () => {
     // The session's own status line: the row is there anyway, so it says what is known.
     expect(line).toBe("Fable 5.2 · context 41%/1M · $0.70");
     expect(workspace.statusline({ agentId: "nobody", data: {} })).toBe("");
+  });
+
+  test("what the sessions spend is kept, summed per part and for the main session's time", async () => {
+    roles = { lead: "lead = true" };
+    await workspace.up();
+    const cost = (agentId: string, usd: number) =>
+      workspace.statusline({ agentId, data: { cost: { total_cost_usd: usd } } });
+    expect((await workspace.state()).costs).toBeUndefined();
+    cost("id-1", 1);
+    const api = await workspace.spawn({ name: "api", role: "lead", task: "Do it.", from: "id-1" });
+    const dev = await workspace.spawn({ name: "dev", role: "explore", task: "x", from: api.id });
+    const own = await workspace.spawn({ name: "own", role: "explore", task: "x", from: "id-1" });
+    cost(api.id, 0.5);
+    cost(dev.id, 0.25);
+    cost(own.id, 0.1);
+    let state = await workspace.state();
+    expect(state.costs?.totalUsd).toBeCloseTo(1.85);
+    const part = () => state.agents.find((agent) => agent.name === "api")?.part;
+    expect(part()).toEqual({ done: 0, total: 1, costUsd: 0.75 });
+
+    // An agent that is gone has still spent what it spent.
+    await workspace.stop("dev");
+    state = await workspace.state();
+    expect(state.costs?.totalUsd).toBeCloseTo(1.85);
+    expect(part()?.costUsd).toBeCloseTo(0.75);
+    expect(state.finished).toEqual([
+      { id: dev.id, name: "dev", role: "explore", parentId: api.id, result: null },
+    ]);
+
+    // A count that starts again (a restart, a cleared conversation) loses nothing.
+    cost(api.id, 0.1);
+    cost(api.id, 0.2);
+    state = await workspace.state();
+    expect(part()?.costUsd).toBeCloseTo(0.95);
+    expect(store.spend(api.id)).toEqual({ base: 0.5, last: 0.2 });
+
+    // A cleared main conversation starts the total again: what main and the agents started
+    // before it had spent is behind it. (The test's clock moves only when a session is made.)
+    await workspace.spawn({ name: "tick" });
+    workspace.hook({ agentId: "id-1", event: "SessionStart", input: { source: "clear" } });
+    cost("id-1", 1.5);
+    const later = await workspace.spawn({ name: "later", role: "explore" });
+    cost(later.id, 0.3);
+    state = await workspace.state();
+    expect(state.costs?.totalUsd).toBeCloseTo(0.8);
+
+    // When the part ends, the agents that had finished for it leave the list with it.
+    await workspace.stop("api");
+    expect((await workspace.state()).finished).toBeUndefined();
+  });
+
+  test("the agents are listed in the order of the tree, which a list position means", async () => {
+    roles = { lead: "lead = true" };
+    await workspace.up();
+    const api = await workspace.spawn({ name: "api", role: "lead", task: "x", from: "id-1" });
+    await workspace.spawn({ name: "own", role: "explore", task: "x", from: "id-1" });
+    await workspace.spawn({ name: "mine" });
+    await workspace.spawn({ name: "api-dev", role: "explore", task: "x", from: api.id });
+    const state = await workspace.state();
+    expect(state.agents.map((agent) => agent.name)).toEqual(["api", "api-dev", "own", "mine"]);
+    expect(state.agents.map((agent) => agent.startedById)).toEqual([
+      "id-1",
+      api.id,
+      "id-1",
+      undefined,
+    ]);
+    expect(state.agents.map((agent) => agent.lead)).toEqual([
+      true,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect((await workspace.open("2")).name).toBe("api-dev");
+    // The way a stop is checked finds the same session a stop would end.
+    const second = state.agents[1]?.id ?? "";
+    expect(await workspace.agentId("2")).toBe(second);
+    expect(await workspace.agentId("api-dev")).toBe(second);
+    expect(await workspace.agentId("9")).toBeNull();
   });
 
   test("missing statusline fields are null, not guessed", async () => {

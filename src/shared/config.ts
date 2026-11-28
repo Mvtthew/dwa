@@ -70,6 +70,14 @@ const MainSchema = z.strictObject({
    * usual test, build and lint commands count; an empty list turns that reminder off.
    */
   check_commands: z.array(z.string().min(1)).optional(),
+  /**
+   * How many sessions that lead a part (a role with `lead`) the main session may have running
+   * at a time, and how many agents any leading session, the main one included, may have
+   * running of its own. A start beyond either is refused. Read at every start, so a change
+   * holds from the next one.
+   */
+  max_subleaders: z.number().int().min(1).max(20).optional(),
+  max_workers: z.number().int().min(1).max(20).optional(),
 });
 
 /** An MCP server roles can list by name. The fields are those of Claude Code's MCP config. */

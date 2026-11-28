@@ -19,6 +19,7 @@ import {
   type RoleFiles,
   resolveLayers,
   resolveSession,
+  roleLeads,
   scopeNotes,
 } from "../src/shared/roles.ts";
 
@@ -429,6 +430,62 @@ describe("resolveSession", () => {
     );
   });
 
+  test("a session leads a part when its role says so and the main leader started it", () => {
+    const files = { ...FILES, [`${ROOT}/.dwa/roles/part.toml`]: "lead = true" };
+    const more = { ...files, [`${ROOT}/.dwa/roles/sub.toml`]: 'extends = "part"' };
+    const ctx = context(more);
+    const part = (spawner?: "leader" | "session", role = "part") =>
+      resolveSession({ config: CONFIG, role, spawner }, ctx);
+    expect(part("leader")).toMatchObject({ lead: true });
+    expect("noSpawn" in part("leader")).toBe(false);
+    // The field is inherited like `role_list`.
+    expect(part("leader", "sub")).toMatchObject({ lead: true });
+    // Started by any other session it is one that was started: it leads nothing.
+    expect(part("session")).toMatchObject({ noSpawn: true });
+    expect("lead" in part("session")).toBe(false);
+    // The user's own session of the role is neither.
+    expect("lead" in part()).toBe(false);
+    expect("noSpawn" in part()).toBe(false);
+    // A role that does not say so leads nothing, whoever starts it.
+    expect(part("leader", "explore")).toMatchObject({ noSpawn: true });
+    expect("lead" in part("leader", "explore")).toBe(false);
+    expect(
+      "noSpawn" in resolveSession({ config: CONFIG, main: true, spawner: "leader" }, ctx),
+    ).toBe(false);
+    // What a running session is was decided at its start, whatever its role's file says now.
+    expect(
+      resolveSession({ config: CONFIG, role: "explore", spawner: "leader", lead: true }, ctx),
+    ).toMatchObject({ lead: true });
+    expect(
+      "lead" in
+        resolveSession({ config: CONFIG, role: "part", spawner: "leader", lead: false }, ctx),
+    ).toBe(false);
+    expect(roleLeads("part", ctx)).toBe(true);
+    expect(roleLeads("sub", ctx)).toBe(true);
+    expect(roleLeads("explore", ctx)).toBe(false);
+    expect(roleLeads("nobody", ctx)).toBe(false);
+    expect(roleLeads(undefined, ctx)).toBe(false);
+  });
+
+  test("leading a part is not something a request can ask for", () => {
+    const ctx = context(FILES);
+    expect(() =>
+      resolveSession({ config: CONFIG, role: "explore", overrides: { lead: true } as never }, ctx),
+    ).not.toThrow();
+    expect(
+      "lead" in
+        resolveSession(
+          {
+            config: CONFIG,
+            role: "explore",
+            spawner: "leader",
+            overrides: { lead: true } as never,
+          },
+          ctx,
+        ),
+    ).toBe(false);
+  });
+
   test("only the main session leads, and not when the config turns that off", () => {
     const ctx = context(FILES);
     expect(resolveSession({ config: CONFIG, main: true }, ctx).leader).toBe(true);
@@ -580,6 +637,24 @@ describe("a spawn made by an agent", () => {
     const session = narrowed("tight", { deny_tools: ["Bash"] });
     expect(session.tools).toEqual(["Read", "Grep"]);
     expect(session.denyTools).toEqual([]);
+  });
+
+  test("takes a tool from a role that has every tool by naming it as denied", () => {
+    const files = { ...FILES, [`${ROOT}/.dwa/roles/all.toml`]: 'tools = ["*"]' };
+    const ctx = context(files);
+    const own = resolveSession(
+      { config: CONFIG, role: "all", narrowOnly: true, overrides: { deny_tools: ["Bash"] } },
+      ctx,
+    );
+    expect(own.tools).toBeUndefined();
+    expect(own.denyTools).toContain("Bash");
+    // The same for what the session that leads its part lacks.
+    const under = resolveSession(
+      { config: CONFIG, role: "all", spawner: "session", inherited: { deny_tools: ["Bash"] } },
+      ctx,
+    );
+    expect(under.denyTools).toContain("Bash");
+    expect(resolveSession({ config: CONFIG, role: "all" }, ctx).denyTools).not.toContain("Bash");
   });
 
   test("cannot widen the role", () => {

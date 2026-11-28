@@ -286,6 +286,11 @@ describe("the menu", () => {
             : { on: true, project: false, applied: "ask", reason: "main" };
         },
         "/state": () => state(),
+        "/main/caps": () => ({
+          subleaders: 3,
+          workers: 4,
+          project: { subleaders: false, workers: false },
+        }),
       });
       const screen = await leaderScreen(api);
       expect(screen.title).toBe("Leader mode: on");
@@ -303,10 +308,49 @@ describe("the menu", () => {
       const { api } = fakeApi({
         "/main/leader": () => ({ on: false, project: true }),
         "/state": () => state(),
+        "/main/caps": () => ({
+          subleaders: 2,
+          workers: 4,
+          project: { subleaders: true, workers: true },
+        }),
       });
       const screen = await leaderScreen(api);
       expect(screen.title).toBe("Leader mode: off");
       expect([...buttons(screen).keys()]).toEqual(["Close"]);
+      // The limits the project sets are said, not asked for.
+      expect(screen.rows.some((row) => row.kind === "input")).toBe(false);
+      expect(JSON.stringify(screen.rows)).toContain("[main] max_subleaders");
+    });
+
+    test("takes how many sessions run at a time, and saves without a restart", async () => {
+      const sent: unknown[] = [];
+      const { api } = fakeApi({
+        "/main/leader": () => ({ on: true, project: false }),
+        "/state": () => state(),
+        "/main/caps": (body) => {
+          if (Object.keys(body).length === 0) {
+            return { subleaders: 3, workers: 4, project: { subleaders: false, workers: true } };
+          }
+          sent.push(body);
+          return { subleaders: 5, workers: 4, project: { subleaders: false, workers: true } };
+        },
+      });
+      const screen = await leaderScreen(api);
+      expect(screen.values).toEqual({ subleaders: "3", workers: "4" });
+      // Only the number the project leaves open is a field.
+      expect(screen.rows.flatMap((row) => (row.kind === "input" ? [row.key] : []))).toEqual([
+        "subleaders",
+      ]);
+      await expect(press(screen, "Save the limits", { subleaders: "many" })).rejects.toThrow(
+        "Give a whole number from 1 to 20.",
+      );
+      await expect(press(screen, "Save the limits", { subleaders: "21" })).rejects.toThrow(
+        "from 1 to 20",
+      );
+      const done = await press(screen, "Save the limits", { subleaders: " 5 " });
+      expect(sent).toEqual([{ subleaders: 5, workers: undefined }]);
+      expect("to" in done && done.to.title).toBe("Limits saved");
+      expect(JSON.stringify(done)).toContain("nothing was restarted");
     });
   });
 });

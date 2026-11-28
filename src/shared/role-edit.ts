@@ -64,6 +64,7 @@ export type RoleFields = Capabilities & {
   when_to_use?: string;
   role_list?: boolean;
   in_role_list?: boolean;
+  lead?: boolean;
   profile?: string;
   prompt?: string;
 };
@@ -333,6 +334,8 @@ export type MainChanges = {
   model?: string | null;
   effort?: string | null;
   check_commands?: string[] | null;
+  max_subleaders?: number | null;
+  max_workers?: number | null;
 };
 
 /** What `[main]` holds in one of the two config files, as written there; empty without the file. */

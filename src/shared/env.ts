@@ -38,6 +38,19 @@ export function cleanEnv(env: Record<string, string | undefined>): Record<string
  * variable. This keeps a session from going around `spawn_agent` by accident; it is not a
  * barrier against one that sets out to, which can change its environment.
  */
+/**
+ * Who asks, for the CLI commands that end or restart a session or stop a workflow run, when the
+ * command runs inside a session of the workspace: that session, so the daemon holds it to what
+ * its own tools would be held to (`Delegation.mayControl`). Nothing from the user's terminal.
+ * Like `spawnOrigin`, this is against going around the tools by accident.
+ */
+export function callerOrigin(
+  env: Record<string, string | undefined>,
+): { from: string } | Record<string, never> {
+  const from = env.DWA_AGENT_ID;
+  return from ? { from } : {};
+}
+
 export function spawnOrigin(
   env: Record<string, string | undefined>,
 ): { from: string; narrowOnly: true } | Record<string, never> {

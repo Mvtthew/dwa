@@ -352,6 +352,21 @@ describe("workflows", () => {
   });
 });
 
+test("a session another one started that does not lead is not offered the tools for handing work on", async () => {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer("worker", api, { noSpawn: true }).connect(serverSide);
+  const worker = new Client({ name: "test", version: "0" });
+  await worker.connect(clientSide);
+  const names = (await worker.listTools()).tools.map((tool) => tool.name);
+  const others = (await client.listTools()).tools.map((tool) => tool.name);
+  expect(others.filter((name) => !names.includes(name)).sort()).toEqual([
+    "list_roles",
+    "spawn_agent",
+    "stop_agent",
+  ]);
+  expect(names).toContain("finish_task");
+});
+
 describe("the tools of a session that leads", () => {
   const text = async (leader: Client, name: string, args: Record<string, unknown> = {}) => {
     const result = await leader.callTool({ name, arguments: args });
@@ -408,7 +423,25 @@ describe("the tools of a session that leads", () => {
     expect(calls.map((call) => [call.path, call.body])).toEqual([
       ["/agents/restart", { target: "scout", when: "now", from: "main-id" }],
       ["/agents/restart", { target: "scout", when: "turn-end", from: "main-id" }],
-      ["/workflows/cancel", { id: 4 }],
+      ["/workflows/cancel", { id: 4, from: "main-id" }],
     ]);
+  });
+
+  test("a session that leads a part has them too, and the fuller list of agents", async () => {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createMcpServer("part-id", api, { lead: true }).connect(serverSide);
+    const lead = new Client({ name: "test", version: "0" });
+    await lead.connect(clientSide);
+    const names = (await lead.listTools()).tools.map((tool) => tool.name);
+    expect(names).toContain("restart_agent");
+    expect(names).toContain("cancel_workflow");
+    expect(names).toContain("spawn_agent");
+    routes["POST /agents/finish"] = () => ({ message: "Result delivered to main." });
+    await text(lead, "finish_task", { result: "Done.", report: "All of it." });
+    expect(calls.at(-1)?.body).toEqual({
+      agentId: "part-id",
+      result: "Done.",
+      report: "All of it.",
+    });
   });
 });

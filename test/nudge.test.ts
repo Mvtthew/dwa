@@ -134,6 +134,15 @@ describe("what a reminder says", () => {
     expect(nudgeText("web", roles)).toContain("an agent (role web-research)");
   });
 
+  test("speaks of the part to a session that leads one", () => {
+    for (const kind of ["reads", "edits", "checks", "web"] as const) {
+      expect(nudgeText(kind, [])).toContain("You lead this workspace:");
+      expect(nudgeText(kind, [], true)).toContain("You lead this part of the work:");
+      expect(nudgeText(kind, [], true)).not.toContain("this workspace");
+    }
+    expect(nudgeText("reads", [], true)).toContain("for the plan of your part.");
+  });
+
   test("names none it does not have, and never refuses", () => {
     for (const kind of ["reads", "edits", "checks", "web"] as const) {
       const text = nudgeText(kind, ["reviewer"]);

@@ -227,7 +227,7 @@ describe("roles as files", () => {
       [2, "role explore renamed to scout", 1],
     ]);
     // A role no workflow names leaves the workflow and its history as they are.
-    renameRole("main", "lead", ctx);
+    renameRole("main", "boss", ctx);
     expect(readFileSync(path, "utf8")).toBe(after);
     expect(existsSync(join(history, "v3.toml"))).toBe(false);
   });

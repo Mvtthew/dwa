@@ -28,6 +28,12 @@ export const DEFAULT_CLAUDE_COMMAND = "claude";
 /** Overrides the Claude command for a whole workspace (below per-agent and --profile settings). */
 export const CLAUDE_COMMAND_ENV = "DWA_CLAUDE_COMMAND";
 
+/** Most sessions that lead a part at a time, unless `[main] max_subleaders` says otherwise. */
+export const DEFAULT_MAX_SUBLEADERS = 3;
+
+/** Most agents one leading session has running at a time, unless `[main] max_workers` does. */
+export const DEFAULT_MAX_WORKERS = 4;
+
 /** Most agent tiles shown at once in the agents pane; the list scrolls beyond this. */
 export const MAX_VISIBLE_AGENTS = 12;
 

@@ -1,0 +1,43 @@
+# Leads one part of a larger job for the main session: it gets the part, splits it among
+# workers it starts itself, checks what they hand back and reports a short summary. Only the
+# main session, while it leads, starts a session of this role as a subleader; started any other
+# way it is an ordinary session of the role.
+description = "Leads one independent part of a larger job with workers of its own."
+
+when_to_use = """
+An independent part of a larger job that is big enough to need several agents and a lot of
+reading: it would fill your own context if you led every agent of it yourself. Give it the
+goal of the part, the files or area that are its own and what it must not touch. Not for a
+job one or two agents can do: start those yourself.
+"""
+
+lead = true
+
+model = "opus"
+effort = "medium"
+# The same built-in tools as the main session.
+tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash",
+  "Glob",
+  "Grep",
+  "Skill",
+  "AskUserQuestion",
+  "ExitPlanMode",
+  "WebSearch",
+]
+
+# Looking at the repository never asks; everything else follows the permission mode.
+allow = ["Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)"]
+# Never without you, whatever the permission mode is.
+deny = ["Bash(git push --force *)", "Bash(git reset --hard *)"]
+
+# Your own rules for a session that leads a part. They come after the built-in instructions
+# for leading a part and have the last word. For example:
+#
+# prompt = """
+# - Tests always go to the runner.
+# - Never commit; say in your report what is ready.
+# """

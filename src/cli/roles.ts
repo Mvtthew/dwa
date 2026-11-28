@@ -344,6 +344,7 @@ export async function roleCommand(projectRoot: string, args: string[]): Promise<
           when_to_use: role?.when_to_use ?? null,
           role_list: role?.role_list ?? null,
           in_role_list: role?.in_role_list ?? null,
+          lead: role?.lead ?? null,
           error: null,
         };
       } catch (error) {
@@ -354,6 +355,7 @@ export async function roleCommand(projectRoot: string, args: string[]): Promise<
           when_to_use: null,
           role_list: null,
           in_role_list: null,
+          lead: null,
           error: (error as Error).message,
         };
       }
@@ -434,7 +436,7 @@ async function profileNotes(projectRoot: string): Promise<string[]> {
   const config = await loadConfig(projectRoot).catch(() => null);
   if (!config) return [];
   const profiles = Object.keys(config.profiles);
-  return guideEntries(ctx, { profiles })
+  return guideEntries(ctx, { profiles, leads: true })
     .filter((entry) => entry.unavailable)
     .map(
       (entry) => `Role "${entry.name}" is not offered for handing work to: ${entry.unavailable}.`,

@@ -364,6 +364,12 @@ const MIGRATIONS = [
      created_at  INTEGER NOT NULL,
      cleared_at  INTEGER
    );`,
+  // What a session has spent: the Claude command's own count (`cost_last`) and what it had
+  // counted before each time that count started again (`cost_base`). And the first line of
+  // the result it reported, for the list of a part's finished sessions.
+  `ALTER TABLE agents ADD COLUMN cost_base REAL NOT NULL DEFAULT 0;
+   ALTER TABLE agents ADD COLUMN cost_last REAL;
+   ALTER TABLE agents ADD COLUMN result_line TEXT;`,
 ];
 
 const HANDOVER_COLUMNS = `id, name, state, detail, spawned_by AS spawnedBy, keep,
@@ -604,6 +610,89 @@ export class Store {
          ORDER BY created_at, rowid`,
       )
       .all(spawnerId) as HandoverRow[];
+  }
+
+  /** Every running session this one started, whether it has reported or not, oldest first. */
+  runningUnder(spawnerId: string): HandoverRow[] {
+    return this.db
+      .query(
+        `SELECT ${HANDOVER_COLUMNS} FROM agents
+         WHERE spawned_by = ? AND state = 'running' ORDER BY created_at, rowid`,
+      )
+      .all(spawnerId) as HandoverRow[];
+  }
+
+  /** Every session this one started, the ones that are gone included, oldest first. */
+  childrenOf(spawnerId: string): HandoverRow[] {
+    return this.db
+      .query(
+        `SELECT ${HANDOVER_COLUMNS} FROM agents WHERE spawned_by = ? ORDER BY created_at, rowid`,
+      )
+      .all(spawnerId) as HandoverRow[];
+  }
+
+  /** Running sessions whose spawner is gone. */
+  runningOrphans(): HandoverRow[] {
+    return this.db
+      .query(
+        `SELECT ${HANDOVER_COLUMNS} FROM agents
+         WHERE state = 'running' AND spawned_by IN (SELECT id FROM agents WHERE state = 'stopped')
+         ORDER BY created_at, rowid`,
+      )
+      .all() as HandoverRow[];
+  }
+
+  /** The agents that have ended of those this session started, oldest first. */
+  finishedUnder(
+    spawnerId: string,
+  ): { id: string; name: string; role: string | null; result: string | null }[] {
+    return this.db
+      .query(
+        `SELECT id, name, role, result_line AS result FROM agents
+         WHERE spawned_by = ? AND state = 'stopped' ORDER BY created_at, rowid`,
+      )
+      .all(spawnerId) as { id: string; name: string; role: string | null; result: string | null }[];
+  }
+
+  /** What a session has spent, as stored (`costAfter`). */
+  spend(id: string): { base: number; last: number | null } {
+    const row = this.db
+      .query("SELECT cost_base AS base, cost_last AS last FROM agents WHERE id = ?")
+      .get(id) as { base: number; last: number | null } | null;
+    return row ?? { base: 0, last: null };
+  }
+
+  setSpend(id: string, spend: { base: number; last: number | null }): void {
+    this.db
+      .query("UPDATE agents SET cost_base = ?, cost_last = ? WHERE id = ?")
+      .run(spend.base, spend.last, id);
+  }
+
+  /** What a session and the sessions it started have spent together; null when none has said. */
+  spentUnder(id: string): number | null {
+    const row = this.db
+      .query(
+        `SELECT SUM(cost_base + COALESCE(cost_last, 0)) AS total, COUNT(cost_last) AS known
+         FROM agents WHERE id = ? OR spawned_by = ?`,
+      )
+      .get(id, id) as { total: number | null; known: number };
+    return row.known > 0 ? (row.total ?? 0) : null;
+  }
+
+  /** What the agents created from `since` on have spent, the ones that are gone included. */
+  spentByAgentsSince(since: number): number {
+    const row = this.db
+      .query(
+        `SELECT SUM(cost_base + COALESCE(cost_last, 0)) AS total FROM agents
+         WHERE kind = 'agent' AND created_at >= ?`,
+      )
+      .get(since) as { total: number | null };
+    return row.total ?? 0;
+  }
+
+  /** The first line of the result a session last reported, for lists. */
+  setResultLine(id: string, line: string | null): void {
+    this.db.query("UPDATE agents SET result_line = ? WHERE id = ?").run(line, id);
   }
 
   /** Sessions that reported and were to end, but still run (the daemon stopped in between). */

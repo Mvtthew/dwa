@@ -1,4 +1,4 @@
-import { findRoleIn, listRoles, type RoleContext, roleProfile } from "./roles.ts";
+import { findRoleIn, listRoles, type RoleContext, roleLeads, roleProfile } from "./roles.ts";
 
 /** One role as a session that hands work over sees it. */
 export interface GuideEntry {
@@ -20,11 +20,12 @@ export function missingProfile(profile: string): string {
  * The roles a session can hand work to: every role of the project and the personal ones it
  * does not hide, without the session's own role (`except`) and without those that keep
  * themselves out with `in_role_list = false`. With `profiles` (the names the config defines) a
- * role that needs another one is marked: it cannot be started here.
+ * role that needs another one is marked: it cannot be started here. A role that leads a part
+ * (`lead`) is listed only with `leads`: the main leader alone can start one as such.
  */
 export function guideEntries(
   ctx: RoleContext,
-  options: { except?: string; profiles?: string[] } = {},
+  options: { except?: string; profiles?: string[]; leads?: boolean } = {},
 ): GuideEntry[] {
   const entries: GuideEntry[] = [];
   for (const entry of listRoles(ctx)) {
@@ -32,6 +33,7 @@ export function guideEntries(
     try {
       const role = findRoleIn(entry, ctx)?.role;
       if (!role || role.in_role_list === false) continue;
+      if (!options.leads && roleLeads(entry.name, ctx)) continue;
       const guidance = role.when_to_use?.trim() || role.description?.trim() || "";
       const profile = roleProfile(entry.name, ctx);
       const missing =

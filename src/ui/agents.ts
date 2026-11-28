@@ -9,26 +9,42 @@ import {
 import { MAX_VISIBLE_AGENTS } from "../shared/constants.ts";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import {
-  agentsHeader,
+  agentsRange,
   agentsSummary,
-  tiles as buildTiles,
   fit,
+  linesBefore,
   moveCursor,
-  type Tile,
+  type Seg,
+  type TreeRow,
+  tree,
+  treeLines,
   wrap,
 } from "./model.ts";
-import { createText, styled } from "./text.ts";
+import { createText, type Part, styled } from "./text.ts";
 import { accent, tone } from "./theme.ts";
 
-/** Two lines of text plus a blank line between tiles. */
-const TILE_HEIGHT = 3;
+/** The most lines the list takes before it scrolls: what twelve tiles of three lines took. */
+const MAX_LINES = MAX_VISIBLE_AGENTS * 3;
+
 export interface AgentsActions {
   /** Show this agent's session beside main, or hide it when it is shown. */
   toggle(agentId: string): void;
+  /** Show a session that leads a part together with its working agents. */
+  openGroup(agentId: string): void;
   /** Hide the open agent. */
   close(): void;
   /** Open the tools dialog for this agent. */
   tools(agentId: string): void;
+  /** End this agent's session; one that leads a part takes its agents with it. */
+  stop(agentId: string): void;
+  /** Start this agent's session again with its conversation. */
+  restart(agentId: string): void;
+  /** Open the questions that wait for the user. */
+  questions(): void;
+  /** Open a workflow run. */
+  run(runId: number): void;
+  /** Put the focus on the main session. */
+  main(): void;
 }
 
 export interface AgentsView {
@@ -36,16 +52,31 @@ export interface AgentsView {
   showMessage(message: string): void;
 }
 
-interface TileNodes {
+interface RowNodes {
   box: BoxRenderable;
   text: TextRenderable;
 }
 
+/** What the user is asked to confirm with y before it is done. */
+interface Pending {
+  key: string;
+  action: "stop" | "restart";
+}
+
+function part(seg: Seg): Part {
+  if (seg.tone) return tone(seg.tone, seg.text);
+  if (seg.bold) return bold(seg.text);
+  if (seg.dim) return dim(seg.text);
+  return seg.text;
+}
+
 /**
- * The agents pane: how many agents are doing what, then one tile per running agent, at most
- * twelve visible, the rest reached by scrolling. Click a tile or press Enter on it to show that
- * agent beside the main session, and again to hide it. Questions and messages to the user are in
- * the top bar and the event feed.
+ * The agents pane: how many agents are doing what, then who works for whom as a tree. The main
+ * session is its root, with the sessions that lead a part and its own agents under it, each
+ * part with its agents; what the user started stands beside it. A part and a workflow run take
+ * two lines, every other row one, and the list scrolls when it is longer than the pane. Click a
+ * row or press Enter on it to show that agent beside the main session, and again to hide it.
+ * Questions and messages to the user are in the top bar and the event feed.
  */
 export function createAgentsView(renderer: CliRenderer, actions: AgentsActions): AgentsView {
   const root = new BoxRenderable(renderer, {
@@ -59,7 +90,7 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   let summary = "";
   const list = new ScrollBoxRenderable(renderer, {
     id: "agents-list",
-    // As tall as its tiles and no taller, so the footer is not pushed up by an empty list.
+    // As tall as its rows and no taller, so the footer is not pushed up by an empty list.
     height: 0,
     flexGrow: 0,
     flexShrink: 1,
@@ -74,53 +105,91 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   root.add(footer);
   renderer.root.add(root);
 
-  let current: Tile[] = [];
-  let nodes: TileNodes[] = [];
+  let current: TreeRow[] = [];
+  let nodes: RowNodes[] = [];
   let cursor = 0;
+  let pending: Pending | null = null;
+  /** Whether the cursor has been put on the first agent yet: it starts there, not on main. */
+  let placed = false;
 
-  const paintTile = (tile: Tile, node: TileNodes, selected: boolean) => {
-    const status = `${tile.style.glyph} ${tile.style.label}`;
-    // Pane width, less the side padding, the indent, the status and the " · " separator.
-    const room = renderer.width - 2 - 3 - status.length - 3;
-    const detail = tile.detail && room >= 4 ? fit(tile.detail, room) : null;
-    node.text.content = styled([
-      [
-        selected ? accent("▌") : " ",
-        tile.open ? "▸" : " ",
-        bold(`${tile.position} ${tile.name}`),
-        ...(tile.role ? [dim(` ${tile.role}`)] : []),
-        // A session that is not as its role says any more; the footer says how.
-        ...(tile.notices.length > 0 ? [tone("attention", " ↻")] : []),
-      ],
-      ["   ", tone(tile.style.tone, status), ...(detail ? [dim(` · ${detail}`)] : [])],
-    ]);
+  /** The text area: the pane less its side padding. */
+  const width = () => renderer.width - 2;
+
+  const paintRow = (row: TreeRow, node: RowNodes, selected: boolean) => {
+    // Two columns of marks: the cursor, and whether the session is shown.
+    const lines = treeLines(row, Math.max(0, width() - 2));
+    node.text.content = styled(
+      lines.map((line, index) => [
+        index === 0 && selected ? accent("▌") : " ",
+        index === 0 && row.open && row.kind !== "main" ? "▸" : " ",
+        ...line.map(part),
+      ]),
+    );
+  };
+
+  const hint = (row: TreeRow | undefined): string => {
+    if (!row || row.kind === "finished") return "";
+    if (row.kind === "main") return "enter: go to main";
+    if (row.kind === "workflow") return "enter: open the run";
+    const keys = ["enter: show / hide", "t: tools", "s: stop", "r: restart"];
+    if (row.questionId !== undefined) keys.push("q: answer");
+    return keys.join(" · ");
+  };
+
+  const footerLines = (): Part[][] => {
+    const row = current[cursor];
+    if (!current.some((item) => item.kind !== "main")) {
+      return [[dim("No agents running.")], [dim("dwa agent spawn <name>")]];
+    }
+    if (pending && row && row.key === pending.key) {
+      const with_ =
+        pending.action === "stop" && row.workers.length > 0
+          ? ` and ${row.workers.length === 1 ? "its agent" : `its ${row.workers.length} agents`} (${row.workers.join(", ")})`
+          : "";
+      const ask = `${pending.action === "stop" ? "Stop" : "Restart"} ${row.name}${with_}?`;
+      return [
+        ...wrap(ask, width(), 4).map((line) => [tone("attention", line)]),
+        [dim("y: yes · any other key: no")],
+      ];
+    }
+    return [
+      ...(row?.notices ?? []).map((line) => [tone("attention", fit(`↻ ${line}`, width()))]),
+      // An agent that has finished: the start of what it reported, on more than its one line.
+      ...(row?.kind === "finished" && row.detail
+        ? wrap(row.detail, width(), 3).map((line) => [dim(line)])
+        : []),
+      // What the selected agent may use, so the list stays short.
+      ...(row?.capabilities ?? []).flatMap((line) =>
+        wrap(line, width()).map((text) => [dim(text)]),
+      ),
+      ...wrap(hint(row), width(), 3)
+        .filter((line) => line !== "")
+        .map((line) => [dim(line)]),
+    ];
   };
 
   const paint = () => {
-    const first = Math.floor(list.scrollTop / TILE_HEIGHT);
-    // The counts under the title, then a blank row before the tiles.
+    // The counts under the title, then a blank row before the rows.
     header.height = summary ? 3 : 2;
     header.content = styled([
-      [bold(agentsHeader(current.length, first))],
-      ...(summary ? [[dim(fit(summary, renderer.width - 2))]] : []),
+      [bold(agentsRange(current, list.scrollTop, Number(list.height) || 0))],
+      ...(summary ? [[dim(fit(summary, width()))]] : []),
     ]);
-    current.forEach((tile, index) => {
+    current.forEach((row, index) => {
       const node = nodes[index];
-      if (node) paintTile(tile, node, index === cursor);
+      if (node) paintRow(row, node, index === cursor);
     });
-    footer.content =
-      current.length === 0
-        ? styled([[dim("No agents running.")], [dim("dwa agent spawn <name>")]])
-        : styled([
-            ...(current[cursor]?.notices ?? []).map((line) => [
-              tone("attention", fit(`↻ ${line}`, renderer.width - 2)),
-            ]),
-            // What the selected agent may use, so the list stays two lines per agent.
-            ...(current[cursor]?.capabilities ?? []).flatMap((line) =>
-              wrap(line, renderer.width - 2).map((row) => [dim(row)]),
-            ),
-            [dim("enter: show / hide · t: tools")],
-          ]);
+    footer.content = styled(footerLines());
+  };
+
+  /** What a click or Enter on a row does. */
+  const activate = (row: TreeRow) => {
+    if (row.kind === "main") return actions.main();
+    if (row.kind === "workflow" && row.runId !== undefined) return actions.run(row.runId);
+    if (!row.agentId) return;
+    // A part is shown with the agents that work for it; shown already, it alone is hidden.
+    if (row.kind === "lead" && !row.open) return actions.openGroup(row.agentId);
+    actions.toggle(row.agentId);
   };
 
   const rebuild = () => {
@@ -128,19 +197,20 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
       list.remove(node.box);
       node.box.destroyRecursively();
     }
-    list.height = Math.min(current.length, MAX_VISIBLE_AGENTS) * TILE_HEIGHT;
-    nodes = current.map((tile, index) => {
+    list.height = Math.min(linesBefore(current, current.length), MAX_LINES);
+    nodes = current.map((row, index) => {
       const box = new BoxRenderable(renderer, {
-        id: `tile-${tile.id}`,
-        height: TILE_HEIGHT,
+        id: `row-${row.key}`,
+        height: row.height,
         flexShrink: 0,
         onMouseDown: () => {
           cursor = index;
+          pending = null;
           paint();
-          actions.toggle(tile.id);
+          activate(row);
         },
       });
-      const text = createText(renderer, `tile-text-${tile.id}`, 2);
+      const text = createText(renderer, `row-text-${row.key}`, row.height);
       box.add(text);
       list.add(box);
       return { box, text };
@@ -155,46 +225,74 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   };
 
   renderer.keyInput.on("keypress", (key) => {
+    const row = current[cursor];
+    if (pending) {
+      const { action, key: asked } = pending;
+      pending = null;
+      if (key.name === "y" && row?.key === asked && row.agentId) {
+        if (action === "stop") actions.stop(row.agentId);
+        else actions.restart(row.agentId);
+      }
+      return paint();
+    }
     if (key.name === "j" || key.name === "down") return select(cursor + 1);
     if (key.name === "k" || key.name === "up") return select(cursor - 1);
     if (key.name === "x") return actions.close();
+    const agent = row && (row.kind === "agent" || row.kind === "lead") ? row : undefined;
     if (key.name === "t") {
-      const tile = current[cursor];
-      if (tile) actions.tools(tile.id);
+      if (agent?.agentId) actions.tools(agent.agentId);
+      return;
+    }
+    if (key.name === "s" || key.name === "r") {
+      if (!agent) return;
+      pending = { key: agent.key, action: key.name === "s" ? "stop" : "restart" };
+      return paint();
+    }
+    if (key.name === "q") {
+      if (row?.questionId !== undefined) actions.questions();
       return;
     }
     if (key.name === "return" || key.name === "enter" || key.name === "linefeed") {
-      const tile = current[cursor];
-      if (tile) actions.toggle(tile.id);
+      if (row) activate(row);
       return;
     }
     if (/^[1-9]$/.test(key.name)) {
-      const index = Number(key.name) - 1;
-      const tile = current[index];
-      if (!tile) return;
+      const index = current.findIndex((item) => item.position === Number(key.name));
+      const found = current[index];
+      if (!found?.agentId) return;
       select(index);
-      actions.toggle(tile.id);
+      actions.toggle(found.agentId);
     }
   });
 
   return {
     update(state) {
       summary = agentsSummary(state);
-      const next = buildTiles(state);
+      const next = tree(state);
       const sameList =
-        next.length === current.length && next.every((tile, i) => tile.id === current[i]?.id);
-      // Keep the cursor on the same agent when others come and go.
-      const selectedId = current[cursor]?.id;
+        next.length === current.length &&
+        next.every((row, i) => row.key === current[i]?.key && row.height === current[i]?.height);
+      // Keep the cursor on the same row when others come and go.
+      const selected = current[cursor]?.key;
       current = next;
       if (!sameList) {
         rebuild();
-        const kept = next.findIndex((tile) => tile.id === selectedId);
+        const kept = next.findIndex((row) => row.key === selected);
         cursor = kept === -1 ? moveCursor(cursor, 0, next.length) : kept;
+        if (pending && !next.some((row) => row.key === pending?.key)) pending = null;
+      }
+      if (!placed) {
+        const first = next.findIndex((row) => row.position !== undefined);
+        if (first !== -1) {
+          cursor = first;
+          placed = true;
+        }
       }
       paint();
     },
     showMessage(message) {
       current = [];
+      pending = null;
       rebuild();
       header.height = 2;
       header.content = styled([[bold("AGENTS")]]);

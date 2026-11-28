@@ -81,6 +81,10 @@ export interface McpOptions {
   selfheal?: boolean;
   /** The session does not get the tool for reporting a gap in its own setup. */
   noReport?: boolean;
+  /** The session leads a part of the work for the main leader. */
+  lead?: boolean;
+  /** Another session started it and it does not lead: it starts and ends no session. */
+  noSpawn?: boolean;
 }
 
 /** Where a report of a gap stands, as the daemon answers a reporter that waits. */
@@ -128,7 +132,7 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
       tool(async () => {
         const state = await api<WorkspaceState>("GET", "/state");
         const everyone = [...(state.main ? [state.main] : []), ...state.agents];
-        const describe = options.leader ? describeAgentFully : describeAgent;
+        const describe = options.leader || options.lead ? describeAgentFully : describeAgent;
         const lines = everyone.map((agent) => {
           const [first = "", ...rest] = describe(agent).split("\n");
           return [`${first}${agent.id === agentId ? "  (you)" : ""}`, ...rest].join("\n");
@@ -260,93 +264,103 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
       }),
   );
 
-  server.registerTool(
-    "spawn_agent",
-    {
-      description:
-        "Start another session in this workspace. This is how work is delegated here, in place of the built-in Agent tool and its subagents. Give it a task to begin with, and the name of a role to run as. The session reports the result of the task to you as a message and then ends, unless you start it with keep. The role decides which tools, MCP servers, plugins and skills the session has; you can take some of them away for this session, but not add any.",
-      inputSchema: {
-        name: z.string().optional(),
-        role: z
-          .string()
-          .optional()
-          .describe("A role of this workspace (a file in .dwa/roles); list_roles shows them."),
-        task: z
-          .string()
-          .min(1)
-          .describe(
-            "The first prompt for the new session. It does not see your conversation: give the goal, what done means and what you already know.",
-          ),
-        skill: z
-          .string()
-          .optional()
-          .describe(
-            "Run this skill as the session's task: for the skills your instructions list as running as their own agent. The task is then what the skill should work on.",
-          ),
-        keep: z
-          .boolean()
-          .optional()
-          .describe(
-            "Keep the session open after it has reported its result, for follow-up tasks you send it as messages. You then end it with stop_agent.",
-          ),
-        profile: z.string().optional(),
-        model: z
-          .string()
-          .optional()
-          .describe("Only to override; by default the role or the workspace decides."),
-        effort: z.enum(EFFORT_LEVELS).optional(),
-        deny_tools: z
-          .array(z.string())
-          .optional()
-          .describe("Built-in tools to take away from the role, such as Edit or Bash."),
-        deny: z
-          .array(z.string())
-          .optional()
-          .describe("Extra permission rules to refuse, such as Bash(git push *)."),
-        mcp: z.array(z.string()).optional().describe("Keep only these of the role's MCP servers."),
-        plugins: z.array(z.string()).optional().describe("Keep only these of the role's plugins."),
-        skills: z.array(z.string()).optional().describe("Keep only these of the role's skills."),
+  // A session another one started that does not lead hands no work on: it is not offered
+  // these, and the daemon refuses the calls whatever it was offered.
+  if (!options.noSpawn) {
+    server.registerTool(
+      "spawn_agent",
+      {
+        description:
+          "Start another session in this workspace. This is how work is delegated here, in place of the built-in Agent tool and its subagents. Give it a task to begin with, and the name of a role to run as. The session reports the result of the task to you as a message and then ends, unless you start it with keep. The role decides which tools, MCP servers, plugins and skills the session has; you can take some of them away for this session, but not add any.",
+        inputSchema: {
+          name: z.string().optional(),
+          role: z
+            .string()
+            .optional()
+            .describe("A role of this workspace (a file in .dwa/roles); list_roles shows them."),
+          task: z
+            .string()
+            .min(1)
+            .describe(
+              "The first prompt for the new session. It does not see your conversation: give the goal, what done means and what you already know.",
+            ),
+          skill: z
+            .string()
+            .optional()
+            .describe(
+              "Run this skill as the session's task: for the skills your instructions list as running as their own agent. The task is then what the skill should work on.",
+            ),
+          keep: z
+            .boolean()
+            .optional()
+            .describe(
+              "Keep the session open after it has reported its result, for follow-up tasks you send it as messages. You then end it with stop_agent.",
+            ),
+          profile: z.string().optional(),
+          model: z
+            .string()
+            .optional()
+            .describe("Only to override; by default the role or the workspace decides."),
+          effort: z.enum(EFFORT_LEVELS).optional(),
+          deny_tools: z
+            .array(z.string())
+            .optional()
+            .describe("Built-in tools to take away from the role, such as Edit or Bash."),
+          deny: z
+            .array(z.string())
+            .optional()
+            .describe("Extra permission rules to refuse, such as Bash(git push *)."),
+          mcp: z
+            .array(z.string())
+            .optional()
+            .describe("Keep only these of the role's MCP servers."),
+          plugins: z
+            .array(z.string())
+            .optional()
+            .describe("Keep only these of the role's plugins."),
+          skills: z.array(z.string()).optional().describe("Keep only these of the role's skills."),
+        },
       },
-    },
-    (request) =>
-      tool(async () => {
-        const agent = await api<AgentInfo>("POST", "/agents", {
-          ...request,
-          narrowOnly: true,
-          from: agentId,
-        });
-        return `Started agent "${agent.name}".`;
-      }),
-  );
+      (request) =>
+        tool(async () => {
+          const agent = await api<AgentInfo>("POST", "/agents", {
+            ...request,
+            narrowOnly: true,
+            from: agentId,
+          });
+          return `Started agent "${agent.name}".`;
+        }),
+    );
 
-  server.registerTool(
-    "list_roles",
-    {
-      description:
-        "List the roles of this workspace that work can be handed to with spawn_agent, and what each is for. Roles can change while you work; this is the list as it is now.",
-    },
-    () =>
-      tool(async () => {
-        const { roles } = await api<{ roles: string }>("POST", "/roles/list", { from: agentId });
-        return roles;
-      }),
-  );
+    server.registerTool(
+      "list_roles",
+      {
+        description:
+          "List the roles of this workspace that work can be handed to with spawn_agent, and what each is for. Roles can change while you work; this is the list as it is now.",
+      },
+      () =>
+        tool(async () => {
+          const { roles } = await api<{ roles: string }>("POST", "/roles/list", { from: agentId });
+          return roles;
+        }),
+    );
 
-  server.registerTool(
-    "stop_agent",
-    {
-      description: "End another agent's session. Its unsaved conversation context is lost.",
-      inputSchema: { name: z.string() },
-    },
-    ({ name }) =>
-      tool(async () => {
-        const agent = await api<AgentInfo>("POST", "/agents/stop", {
-          target: name,
-          from: agentId,
-        });
-        return `Stopped agent "${agent.name}".`;
-      }),
-  );
+    server.registerTool(
+      "stop_agent",
+      {
+        description: "End another agent's session. Its unsaved conversation context is lost.",
+        inputSchema: { name: z.string() },
+      },
+      ({ name }) =>
+        tool(async () => {
+          const agent = await api<AgentInfo>("POST", "/agents/stop", {
+            target: name,
+            from: agentId,
+          });
+          return `Stopped agent "${agent.name}".`;
+        }),
+    );
+  }
 
   if (!options.noReport) {
     server.registerTool(
@@ -577,12 +591,15 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
     );
   }
 
-  if (options.leader) {
+  // The main session while it leads has these for every agent and run; a session that leads
+  // a part for the agents and runs it started, which the daemon checks.
+  if (options.leader || options.lead) {
     server.registerTool(
       "restart_agent",
       {
-        description:
-          "Start another agent's session again with its conversation kept: for an agent that is stuck, or one list_agents shows as behind its role's files. Not for the main session or yourself.",
+        description: options.lead
+          ? "Start the session of an agent you started again with its conversation kept: for one that is stuck, or one list_agents shows as behind its role's files."
+          : "Start another agent's session again with its conversation kept: for an agent that is stuck, or one list_agents shows as behind its role's files. Not for the main session or yourself.",
         inputSchema: {
           name: z.string(),
           when: z
@@ -616,7 +633,7 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
       ({ run_id }) =>
         tool(async () =>
           describeRun(
-            await api<WorkflowRunInfo>("POST", "/workflows/cancel", { id: run_id }),
+            await api<WorkflowRunInfo>("POST", "/workflows/cancel", { id: run_id, from: agentId }),
             true,
           ),
         ),
@@ -634,13 +651,20 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
           .describe(
             "Everything the session that waits needs: it gets this text and nothing else. If you could not finish, say what stopped you.",
           ),
+        report: z
+          .string()
+          .optional()
+          .describe(
+            "The detail behind the result, when the result is a summary: what was changed and where, what was decided and why, how it was checked. It is written to a file the waiting session reads only when it needs to. A session that leads a part gives its detail here.",
+          ),
       },
     },
-    ({ result }) =>
+    ({ result, report }) =>
       tool(async () => {
         const { message } = await api<{ message: string }>("POST", "/agents/finish", {
           agentId,
           result,
+          report,
         });
         return message;
       }),
@@ -877,6 +901,8 @@ export async function runMcp(env: Env = process.env): Promise<void> {
     leader: env.DWA_LEADER === "1",
     selfheal: env.DWA_SELFHEAL === "1",
     noReport: env.DWA_NO_REPORT === "1",
+    lead: env.DWA_LEAD === "1",
+    noSpawn: env.DWA_NO_SPAWN === "1",
   });
   reportReady(server, agentId, api);
   await server.connect(new StdioServerTransport());
