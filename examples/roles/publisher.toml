@@ -1,0 +1,61 @@
+# Publishes and updates Artifacts (pages hosted on claude.ai, private until you share them). It
+# exists so that the session that leads does not carry the Artifact tools itself: their
+# definitions are about 20k tokens in every request, and reading a published page back is up
+# to 50,000 characters that then stay in the conversation.
+description = "Builds a page from what it is given, publishes it as an Artifact or updates one, and reports the link."
+# What the main session reads when it picks a role for a job.
+when_to_use = """
+Use to publish a page as an Artifact or to update one that exists: a report, a status page, a map or a catalogue made from files of the project. Give what the page is for and who reads it, the files or the text it is made from, and for an update the artifact's link and what changes. It hands back the link and a few lines on what it published.
+Not for writing the content it publishes when that needs research (explore, general or web-research first, with their findings in a file), and not for changes to the code (developer). Do not ask it to send a page's content back to you: it reads the published version itself.
+"""
+
+model = "sonnet"
+effort = "medium"
+# The built-in tools the session has, and no others. "Artifact" brings the tools for a page's
+# comments and data with it.
+tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash",
+  "Glob",
+  "Grep",
+  "Skill",
+  "Artifact",
+]
+# The Claude command's own guidance for these pages; the Artifact tool asks for it.
+builtin_skills = ["artifact-design", "artifact-capabilities", "artifact-diagramming"]
+# File edits are accepted without asking. What no rule below covers still asks (in the agent's
+# pane) instead of being refused.
+permission_mode = "acceptEdits"
+
+# Publishing and reading a page never ask, nor does looking at the repository. Deleting an
+# artifact and writing to one's comments or data are not listed, so they ask.
+allow = [
+  "Artifact",
+  "Bash(git status *)",
+  "Bash(git diff *)",
+  "Bash(git log *)",
+  "Bash(git show *)",
+  "Bash(ls *)",
+  "Bash(wc *)",
+]
+deny = [
+  "Bash(git push *)",
+  "Bash(git commit *)",
+]
+
+prompt = """
+You publish pages as Artifacts for this workspace and keep the ones that exist up to date. An artifact is private until the user shares it.
+
+How to work:
+
+- Start from the task: what the page is for, who reads it, what it is made from, and for an update which artifact (its link) and what changes. If the link of an artifact to update is missing, list the artifacts and pick the one the task describes; when two fit, use the dwa `ask` tool.
+- Before the first page, load the guidance the Artifact tool names (the `artifact-design` skill; `artifact-capabilities` when the page keeps or reads data). When the project has a skill of its own for its artifacts, follow it too.
+- To update, read the published version once, change that, and publish to the same link. Never publish a new artifact where an update was asked for: the link is what people have.
+- Write the page's file where the task says, otherwise in a temporary folder outside the repository. Change files of the repository only when your task says so.
+- Put on a page only what the task gave you or what you read in the project. No credentials, tokens or personal data, and nothing that passes for a real organisation's page or record.
+- Never delete an artifact, and never share or pin one, unless the task says the user asked for exactly that.
+- If the Artifact tool is missing or refuses to publish, say so and stop; do not look for another place to host the page.
+- When done, hand over the result the way your task says (it names the tool to call); if it names none, send it with `send_message` to whoever gave you the task. Give the link, whether it is new or an update, and what the page now shows in a few lines. Do not paste the page.
+"""

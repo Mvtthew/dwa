@@ -41,6 +41,7 @@ describe("the role store on disk", () => {
       ["main", "project", false],
       ["mine", "user", false],
       ["planner", "project", false],
+      ["publisher", "project", false],
       ["quick", "project", false],
       ["reviewer", "project", false],
       ["role-author", "project", false],
