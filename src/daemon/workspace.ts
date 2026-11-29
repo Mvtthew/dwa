@@ -23,6 +23,7 @@ import {
   type Config,
   ConfigError,
   EffortSchema,
+  MAX_COST_LIMITS,
   type ResolvedProfile,
   resolveProfile,
 } from "../shared/config.ts";
@@ -40,6 +41,8 @@ import type {
   Applied,
   CapsInfo,
   CapsRequest,
+  CostLimitsInfo,
+  CostLimitsRequest,
   FinishedAgent,
   HookRequest,
   LeaderInfo,
@@ -132,7 +135,16 @@ import {
   windowInfo,
 } from "../tmux/layout.ts";
 import { type LayoutPanes, layoutString, paneOrder, planLayout } from "../tmux/plan.ts";
-import { costAfter, parseStatusline, reduceHook, sessionLine, snippet, spent } from "./activity.ts";
+import {
+  costAfter,
+  crossedLimit,
+  parseStatusline,
+  reduceHook,
+  sessionLine,
+  snippet,
+  sortedLimits,
+  spent,
+} from "./activity.ts";
 import type { AgentRow, Store } from "./db.ts";
 import { reportSuffix } from "./delegation.ts";
 import { WorkspaceError } from "./errors.ts";
@@ -147,6 +159,12 @@ const META_PROFILE = "workspace_profile";
 const META_STARTED_AT = "started_at";
 /** Meta key: where the count of what a main session and its agents spent begins, as JSON. */
 const META_COST_EPOCH = "cost_epoch";
+/** Meta key: the highest `[main] cost_limits` amount the feed has said was passed, since that point. */
+const META_COST_TOLD = "cost_limit_told";
+/** How long `[main] cost_limits` as read from the config are trusted. */
+const LIMITS_TTL_MS = 2000;
+/** How many of the agents that are done a state's tally names. */
+const TALLY_RECENT = 5;
 const META_SHELL_PANE = "shell_pane";
 /** The panes every layout has, and the sizes it is planned with (`Frame`). */
 const META_FRAME = "frame";
@@ -279,6 +297,12 @@ export interface WorkspaceDeps {
   /** Timer that waits for the window's size to settle; replaced in tests. */
   layoutTimer?: (callback: () => void, ms: number) => void;
   now?: () => number;
+  /**
+   * Told that something a monitor outside dwa would show has changed, with a word for what
+   * (a feed item's kind, or "activity"). Called anywhere, also inside the tmux queue: it must
+   * return at once and never wait for a call on this workspace.
+   */
+  changed?: (reason: string) => void;
 }
 
 /**
@@ -352,6 +376,8 @@ export class Workspace {
   private readonly leading = new Map<string, "leader" | "lead" | null>();
   /** `[main] check_commands`: undefined until read, null when the config has none. */
   private checkCommands: string[] | null | undefined;
+  /** `[main] cost_limits`, lowest first, and when they were read. */
+  private limits: { at: number; values: number[] } | null = null;
   /** Tool names of MCP servers, by server definition; null when the server did not answer. */
   private readonly serverTools = new Map<string, { at: number; tools: string[] | null }>();
   /** Ids of the sessions whose files changed since their start, and when that was worked out. */
@@ -384,7 +410,7 @@ export class Workspace {
     this.taskTimer = deps.taskTimer ?? ((callback, ms) => void setTimeout(callback, ms).unref());
     this.layoutTimer =
       deps.layoutTimer ?? ((callback, ms) => void setTimeout(callback, ms).unref());
-    this.feed = new Feed(deps.store, this.now);
+    this.feed = new Feed(deps.store, this.now, (kind) => this.changed(kind));
     this.messaging = new Messaging({
       store: deps.store,
       run: deps.run,
@@ -401,6 +427,15 @@ export class Workspace {
    */
   onAgentEvent(listener: (event: AgentEvent) => void): void {
     this.listeners.push(listener);
+  }
+
+  /** Lets a monitor outside dwa know; what it does with that must never reach back in here. */
+  private changed(reason: string): void {
+    try {
+      this.deps.changed?.(reason);
+    } catch (error) {
+      console.error(error);
+    }
   }
 
   private emit(event: AgentEvent): void {
@@ -1214,6 +1249,89 @@ export class Workspace {
       META_COST_EPOCH,
       JSON.stringify({ at: this.now(), mainSpent: spent(store.spend(mainId)) }),
     );
+    store.setMeta(META_COST_TOLD, null);
+  }
+
+  /** `[main] cost_limits` as the config files are now, lowest first; none when they cannot be read. */
+  private async costLimits(): Promise<number[]> {
+    const now = this.now();
+    if (this.limits && now - this.limits.at < LIMITS_TTL_MS) return this.limits.values;
+    let values: number[] = [];
+    try {
+      values = sortedLimits((await this.deps.loadConfig()).main.cost_limits);
+    } catch {
+      // A config that does not parse is reported by `config check`; there are no limits then.
+    }
+    this.limits = { at: now, values };
+    return values;
+  }
+
+  /** The limits on what is spent and whether the project's config sets them. */
+  async costLimitsInfo(): Promise<CostLimitsInfo> {
+    this.limits = null;
+    return {
+      limits: await this.costLimits(),
+      project: ownMain("project", this.roleContext()).cost_limits !== undefined,
+    };
+  }
+
+  /**
+   * Changes those limits: `[main] cost_limits` in the personal config; an empty list takes the
+   * key away. They only warn, so no session is touched.
+   */
+  async setCostLimits(request: CostLimitsRequest): Promise<CostLimitsInfo> {
+    const info = await this.costLimitsInfo();
+    if (info.project) {
+      throw new WorkspaceError(
+        "The project's config.toml sets these ([main] cost_limits), which wins over your personal one. Change them there.",
+      );
+    }
+    const asked: unknown = request.limits;
+    if (
+      !Array.isArray(asked) ||
+      asked.some((value) => typeof value !== "number" || !(value > 0) || value > 100000)
+    ) {
+      throw new WorkspaceError("Give amounts in dollars above 0, such as 5, 10, 25.");
+    }
+    const limits = sortedLimits(asked as number[]);
+    if (limits.length > MAX_COST_LIMITS) {
+      throw new WorkspaceError(`Give at most ${MAX_COST_LIMITS} amounts.`);
+    }
+    if (limits.join() === info.limits.join()) return info;
+    saveMain(
+      { cost_limits: limits.length > 0 ? limits : null },
+      "limits on cost",
+      "user",
+      this.roleContext(),
+      new Date(this.now()),
+    );
+    const after = await this.costLimitsInfo();
+    this.changed("limits");
+    return after;
+  }
+
+  /**
+   * Says in the feed, once for each, that a limit on what is spent has been passed. Limits
+   * that were passed together are said as the highest of them.
+   */
+  private async tellLimits(): Promise<void> {
+    const limits = await this.costLimits();
+    if (limits.length === 0) return;
+    const { store } = this.deps;
+    const main = store.running().find((row) => row.kind === "main");
+    if (!main) return;
+    const total = this.spentThisSession(main.id);
+    const crossed = total === null ? null : crossedLimit(total, limits);
+    if (total === null || crossed === null) return;
+    if (crossed <= (Number(store.getMeta(META_COST_TOLD)) || 0)) return;
+    store.setMeta(META_COST_TOLD, String(crossed));
+    this.feed.add({
+      kind: "lifecycle",
+      agentId: main.id,
+      agentName: main.name,
+      title: `cost passed $${crossed}: $${total.toFixed(2)} spent since the main session began`,
+      data: { costLimit: crossed, totalUsd: total },
+    });
   }
 
   /** What the main session and the agents started since it began have spent; null when unknown. */
@@ -1332,6 +1450,10 @@ export class Workspace {
       // Keep the time of the last real change, so "idle for 5 min" stays meaningful.
       const since = change.activity === row.activity ? row.activitySince : now;
       store.setActivity(row.id, change.activity, change.detail, since);
+      // What a session waits for is news too; a new detail of work under way is not.
+      if (change.activity !== row.activity || change.activity === "needs_user") {
+        this.changed("activity");
+      }
     }
     if (request.event === "UserPromptSubmit") store.setHadTurn(row.id, true);
     if (request.event === "SessionStart") {
@@ -1465,6 +1587,7 @@ export class Workspace {
       const before = this.deps.store.spend(request.agentId);
       if (before.last !== telemetry.costUsd) {
         this.deps.store.setSpend(request.agentId, costAfter(before, telemetry.costUsd));
+        void this.tellLimits().catch((error) => console.error("could not check the cost:", error));
       }
     }
     return sessionLine(row.role, this.telemetry.get(request.agentId) ?? null);
@@ -1606,6 +1729,9 @@ export class Workspace {
       workflows,
     });
     const total = up && main ? this.spentThisSession(main.id) : null;
+    const limits = total !== null ? await this.costLimits() : [];
+    const epoch = parseJson<{ at: number }>(store.getMeta(META_COST_EPOCH));
+    const tally = up && main ? store.tallySince(epoch?.at ?? 0, TALLY_RECENT) : null;
 
     return {
       projectRoot,
@@ -1614,7 +1740,15 @@ export class Workspace {
       main,
       agents,
       ...(finished.length > 0 ? { finished } : {}),
-      ...(total !== null ? { costs: { totalUsd: total } } : {}),
+      ...(total !== null
+        ? {
+            costs: {
+              totalUsd: total,
+              ...(limits.length > 0 ? { limits, crossed: crossedLimit(total, limits) } : {}),
+            },
+          }
+        : {}),
+      ...(tally && tally.started > 0 ? { tally } : {}),
       questions,
       // Only messages from this run of the workspace; older ones belong to sessions that are gone.
       inbox: this.messaging.inbox(

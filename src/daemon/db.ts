@@ -690,6 +690,35 @@ export class Store {
     return row.total ?? 0;
   }
 
+  /**
+   * The agents created from `since` on: how many there are, how many of them have reported
+   * their result or have ended, and the latest of those, newest first.
+   */
+  tallySince(
+    since: number,
+    recent: number,
+  ): {
+    started: number;
+    done: number;
+    recent: { name: string; role: string | null; result: string | null }[];
+  } {
+    const done = "(finished_at IS NOT NULL OR state = 'stopped')";
+    const counts = this.db
+      .query(
+        `SELECT COUNT(*) AS started, COALESCE(SUM(${done}), 0) AS done FROM agents
+         WHERE kind = 'agent' AND created_at >= ?`,
+      )
+      .get(since) as { started: number; done: number };
+    const latest = this.db
+      .query(
+        `SELECT name, role, result_line AS result FROM agents
+         WHERE kind = 'agent' AND created_at >= ? AND ${done}
+         ORDER BY COALESCE(finished_at, stopped_at) DESC, rowid DESC LIMIT ?`,
+      )
+      .all(since, recent) as { name: string; role: string | null; result: string | null }[];
+    return { ...counts, recent: latest };
+  }
+
   /** The first line of the result a session last reported, for lists. */
   setResultLine(id: string, line: string | null): void {
     this.db.query("UPDATE agents SET result_line = ? WHERE id = ?").run(line, id);

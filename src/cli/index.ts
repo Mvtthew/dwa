@@ -376,6 +376,7 @@ async function main(argv: string[]): Promise<number> {
         "messages",
         "feed",
         "leader",
+        "limits",
         "fixes",
         "menu",
       ] as const;

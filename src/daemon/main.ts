@@ -8,6 +8,7 @@ import { buildTmuxConf } from "../tmux/conf.ts";
 import { createTmux } from "../tmux/driver.ts";
 import { Store } from "./db.ts";
 import { Delegation } from "./delegation.ts";
+import { Monitor } from "./monitor.ts";
 import { RoleAuthor } from "./role-author.ts";
 import { Selfheal } from "./selfheal.ts";
 import { startServer } from "./server.ts";
@@ -88,6 +89,12 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
   const confPath = join(run, "tmux.conf");
   writeFileSync(confPath, buildTmuxConf({ selfArgv, projectRoot, prefix: config.keys.prefix }));
 
+  // The personal config's `[monitor] command`, read at every run so a change needs no restart.
+  const monitor = new Monitor({
+    command: async () => (await loadConfig(projectRoot, env)).monitor?.command,
+    env: { ...env, DWA_PROJECT: projectRoot, DWA_SOCKET: socketPath },
+  });
+
   const store = new Store(join(run, "dwa.sqlite"));
   const workspace = new Workspace({
     store,
@@ -100,7 +107,9 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
     keyPrefix: config.keys.prefix,
     loadConfig: () => loadConfig(projectRoot, env),
     env,
+    changed: (reason) => monitor.poke(reason),
   });
+  workspace.messaging.onQuestionClosed(() => monitor.poke("answer"));
 
   const workflows = new Workflows({ store, workspace, projectRoot });
   const delegation = new Delegation({ store, workspace });
@@ -123,7 +132,11 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
     store.close();
     rmSync(socketPath, { force: true });
     rmSync(lockPath, { force: true });
-    process.exit(0);
+    // After the socket is gone, so the command finds this workspace no longer there.
+    monitor
+      .last("down")
+      .catch(() => undefined)
+      .finally(() => process.exit(0));
   };
   const server = startServer({
     socketPath,

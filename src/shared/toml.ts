@@ -2,7 +2,7 @@
 // that leave every other byte, comments included, as it was. Reading is Bun's own parser.
 
 /** A value dwa writes into a config or role file. */
-export type TomlValue = string | number | boolean | string[] | { [key: string]: string };
+export type TomlValue = string | number | boolean | string[] | number[] | { [key: string]: string };
 
 /** A file could not be changed without risking its other contents. */
 export class TomlEditError extends Error {}
@@ -33,7 +33,7 @@ export function tomlValue(value: TomlValue, key = ""): string {
   if (typeof value === "string") return tomlString(value);
   if (typeof value === "object" && !Array.isArray(value)) return inlineTable(value);
   if (!Array.isArray(value)) return String(value);
-  const items = value.map(tomlString);
+  const items = value.map((item) => (typeof item === "number" ? String(item) : tomlString(item)));
   const oneLine = `[${items.join(", ")}]`;
   if (key.length + 3 + oneLine.length <= ONE_LINE && !oneLine.includes("\n")) return oneLine;
   return `[\n${items.map((item) => `  ${item},\n`).join("")}]`;
@@ -444,7 +444,12 @@ function setKeysIn(
     } else if (value === undefined) {
       edits.push({ start: entry.lineStart, end: entry.lineEnd, text: "" });
     } else {
-      const items = Array.isArray(value) ? editList(text, entry, value) : null;
+      // A list of numbers is short and is written afresh.
+      const strings =
+        Array.isArray(value) && value.every((item) => typeof item === "string")
+          ? (value as string[])
+          : null;
+      const items = strings ? editList(text, entry, strings) : null;
       if (items) edits.push(...items);
       else {
         edits.push({ start: entry.valueStart, end: entry.valueEnd, text: tomlValue(value, key) });

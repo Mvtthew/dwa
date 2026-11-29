@@ -245,6 +245,25 @@ agent_min_width = 70     # beside a column of agents this wide
 
 `dwa init` never overwrites a file; in a git repository it also adds `.dwa/run/` to `.gitignore`.
 
+### Cost limits and a monitor
+
+`[main] cost_limits = [5, 10, 25]` names amounts in dollars. When the main session and its agents together have spent one of them since the main session began, the feed says so and the cost in the top bar and the status pane changes colour. Nothing is stopped. Set them in the "Cost limits" popup (the prefix then `c`, or a click on the cost in the top bar), which writes your personal config.
+
+To show the workspace somewhere else (a phone, a menu bar, a dashboard), name a command in your personal `~/.config/dwa/config.toml`:
+
+```toml
+[monitor]
+command = "~/bin/dwa-changed"
+```
+
+dwa runs it when an agent starts, asks, reports, fails or ends, when a cost limit is passed and when the workspace stops: at most about once a second, one run at a time. It gets `DWA_PROJECT`, `DWA_SOCKET` and `DWA_EVENT` and reads the state itself:
+
+```sh
+curl -s --unix-socket "$DWA_SOCKET" http://localhost/state
+```
+
+The state has every running session with what it is doing, the open questions, `costs` (`totalUsd`, `limits`, `crossed`) and `tally` (agents started and done since the main session began). The key is read from your personal config only; in a project's file it is ignored.
+
 ## Roles and what a session can use
 
 A dwa session does not load your own Claude Code setup. Your plugins, MCP servers and claude.ai connectors, personal skills, commands and agents, your settings (hooks, permission rules, status line) and your personal `CLAUDE.md` stay out, and so does Claude Code's per-project memory unless a role turns it on. The project's own Claude files are always loaded: `CLAUDE.md`, `.claude/settings.json`, `.claude/skills` and the servers in `.mcp.json`. Everything else a session gets is written down in the dwa configuration, so the setup is the same for everyone who clones the project.

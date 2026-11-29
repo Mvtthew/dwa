@@ -213,6 +213,7 @@ describe("the menu", () => {
       "[Start an agent…]",
       "[Workflows…]",
       "[Leader mode…] whether the main session hands work to agents",
+      "[Cost limits…] amounts at which you are warned about what was spent",
       "[Report a problem…] a session or a role that lacks something",
       "[Show the shell]",
       "[Hide the focused agent or shell]",

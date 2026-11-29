@@ -336,6 +336,7 @@ export type MainChanges = {
   check_commands?: string[] | null;
   max_subleaders?: number | null;
   max_workers?: number | null;
+  cost_limits?: number[] | null;
 };
 
 /** What `[main]` holds in one of the two config files, as written there; empty without the file. */

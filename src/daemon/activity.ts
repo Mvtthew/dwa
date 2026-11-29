@@ -134,6 +134,20 @@ export function spent(spend: Spend): number {
   return spend.base + (spend.last ?? 0);
 }
 
+/** The highest of `limits` that `total` has reached; null when it is below all of them. */
+export function crossedLimit(total: number, limits: readonly number[]): number | null {
+  let crossed: number | null = null;
+  for (const limit of limits) {
+    if (total >= limit && (crossed === null || limit > crossed)) crossed = limit;
+  }
+  return crossed;
+}
+
+/** `[main] cost_limits` as they are used: without repeats, lowest first. */
+export function sortedLimits(limits: readonly number[] | undefined): number[] {
+  return [...new Set(limits ?? [])].sort((a, b) => a - b);
+}
+
 /** Picks the fields dwa shows out of the statusline JSON Claude Code sends every few seconds. */
 export function parseStatusline(data: unknown, now: number): Telemetry | null {
   if (typeof data !== "object" || data === null) return null;

@@ -3,6 +3,7 @@
 import type {
   Applied,
   CapsInfo,
+  CostLimitsInfo,
   LeaderInfo,
   LeaderResult,
   RefreshResult,
@@ -510,5 +511,79 @@ export async function leaderScreen(api: WizardApi): Promise<Screen> {
       close,
     ],
     values: limits.values,
+  };
+}
+
+/** The amounts a text names: numbers apart by commas or spaces, a "$" before one allowed. */
+export function parseLimits(text: string): number[] {
+  const words = text.split(/[\s,;]+/).filter((word) => word !== "");
+  return words.map((word) => {
+    const value = Number(word.replace(/^\$/, ""));
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new Error(`"${word}" is not an amount. Give dollars above 0, such as 5, 10, 25.`);
+    }
+    return value;
+  });
+}
+
+/**
+ * The limits on what is spent: amounts at which the workspace warns, kept in the personal
+ * config. They stop nothing.
+ */
+export async function limitsScreen(api: WizardApi): Promise<Screen> {
+  const [info, state] = await Promise.all([
+    api.call<CostLimitsInfo>("GET", "/costs/limits"),
+    api.call<WorkspaceState>("GET", "/state"),
+  ]);
+  const list = (limits: number[]) => limits.map((limit) => `$${limit}`).join(", ");
+  const spent = state.costs
+    ? `Spent since the main session began: $${state.costs.totalUsd.toFixed(2)}.`
+    : "Nothing is known yet of what has been spent.";
+  const what =
+    "When the main session and its agents together have spent one of these amounts, the feed\nsays so, the cost in the top bar and the status pane changes colour, and a monitor you set\nup is told. Nothing is stopped.";
+  const title = "Cost limits";
+  if (info.project) {
+    return {
+      title,
+      rows: [
+        { kind: "note", text: what },
+        { kind: "note", text: spent },
+        {
+          kind: "note",
+          tone: "attention",
+          text: `${list(info.limits) || "None"}, set in the project's .dwa/config.toml ([main] cost_limits),\nwhich wins over your personal setting. Change them there.`,
+        },
+        close,
+      ],
+    };
+  }
+  const save = async (values: Values): Promise<Outcome> => {
+    const result = await api.call<CostLimitsInfo>("POST", "/costs/limits", {
+      limits: parseLimits(values.limits ?? ""),
+    });
+    return {
+      to: doneScreen("Cost limits saved", [
+        result.limits.length > 0
+          ? `A warning at ${list(result.limits)}.`
+          : "No limits: nothing warns about what is spent.",
+        "Saved in your personal config, for every project. They hold at once; nothing was restarted.",
+      ]),
+    };
+  };
+  return {
+    title,
+    rows: [
+      { kind: "note", text: what },
+      { kind: "note", text: spent },
+      {
+        kind: "input",
+        key: "limits",
+        label: "Amounts in dollars",
+        placeholder: "5, 10, 25 (empty for none)",
+      },
+      { kind: "button", label: "Save the limits", tone: "good", run: save },
+      close,
+    ],
+    values: { limits: info.limits.join(", ") },
   };
 }

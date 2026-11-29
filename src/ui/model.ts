@@ -616,6 +616,8 @@ export interface StatusModel {
    */
   total: string | null;
   context: Meter;
+  /** What was spent against the next limit on it; null without limits (`[main] cost_limits`). */
+  spend: Meter | null;
   limits: Meter[];
   /** Agents (and main) waiting for the user, by name. */
   waiting: { name: string; detail: string | null }[];
@@ -636,6 +638,31 @@ function limitMeter(label: string, limit: UsageLimit | null | undefined, nowMs: 
   };
 }
 
+/** A dollar amount as short as it reads: "$5", "$2.50". */
+export function dollars(amount: number): string {
+  return `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
+}
+
+/**
+ * What was spent and the limit it is held against: the next one, or the highest once every
+ * one has been passed. Null while nothing is known of the cost.
+ */
+export function costLine(
+  costs: WorkspaceState["costs"],
+): { text: string; passed: boolean; percent: number | null } | null {
+  if (!costs) return null;
+  const total = `$${costs.totalUsd.toFixed(2)}`;
+  const limits = costs.limits ?? [];
+  const next = limits.find((limit) => limit > costs.totalUsd);
+  const passed = costs.crossed != null;
+  if (next !== undefined) {
+    return { text: `${total} / ${dollars(next)}`, passed, percent: (costs.totalUsd / next) * 100 };
+  }
+  const top = limits.at(-1);
+  if (top === undefined) return { text: total, passed: false, percent: null };
+  return { text: `${total} > ${dollars(top)}`, passed: true, percent: 100 };
+}
+
 export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
   const everyone = [...(state.main ? [state.main] : []), ...state.agents];
   const subject =
@@ -644,6 +671,7 @@ export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
     state.main;
   const telemetry = subject?.telemetry ?? null;
   const main = state.main?.telemetry ?? null;
+  const spend = costLine(state.costs);
   return {
     subject,
     subjectStyle: subject ? agentStyle(subject) : null,
@@ -657,6 +685,15 @@ export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
       value: contextText(main?.contextPercent ?? null, main?.contextSize ?? null),
       note: null,
     },
+    spend:
+      spend && spend.percent !== null
+        ? {
+            label: "cost",
+            percent: spend.percent,
+            value: spend.text,
+            note: state.costs?.crossed != null ? `passed ${dollars(state.costs.crossed)}` : null,
+          }
+        : null,
     // The main session's too, not the freshest report of any session: sessions report at
     // different moments and may run under another profile, so the numbers would change with
     // whichever session was last looked at.
@@ -688,7 +725,7 @@ export const REPORT_SUBJECT = "report";
 export type TopbarAction =
   | { menu: ShortcutCategory }
   | { toggle: "shell" | "feed" }
-  | { popup: "questions" | "messages" | "fixes"; subject?: string };
+  | { popup: "questions" | "messages" | "fixes" | "limits"; subject?: string };
 
 export interface TopbarSegment {
   text: string;
@@ -704,7 +741,8 @@ export interface TopbarSegment {
 
 /**
  * The top bar, left to right: the shortcut categories (each opens its dropdown), the pane
- * toggles, the button for reporting a problem, what waits for the user (proposed fixes, open
+ * toggles, the button for reporting a problem, what was spent (it opens the limits on that),
+ * what waits for the user (proposed fixes, open
  * questions, unread messages), and the keys at
  * the right edge when there is room. Segments that do not fit are left out from the right.
  */
@@ -722,6 +760,12 @@ export function topbarModel(state: WorkspaceState | null, width: number): Topbar
   separator();
   // Always there: a session or a role that lacks something is reported from here.
   parts.push({ text: " Report ", action: { popup: "fixes", subject: REPORT_SUBJECT } });
+  const spend = costLine(state?.costs);
+  parts.push({
+    text: ` ${spend?.text ?? "Cost"} `,
+    tone: spend?.passed ? "attention" : undefined,
+    action: { popup: "limits" },
+  });
   const questions = state?.questions.filter((question) => question.to === "user").length ?? 0;
   const waiting = state?.questions.length ?? 0;
   const messages = state?.inbox.length ?? 0;

@@ -62,6 +62,14 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { key: "x", label: "Close pane", category: "Panes", action: { key: ["close"] } },
   { key: "p", label: "Menu", category: "Workspace", action: { popup: "palette" } },
   {
+    key: "c",
+    label: "Cost limits",
+    category: "Workspace",
+    action: { popup: "limits" },
+    // Alt+C is a key of the Claude command's own.
+    prefixOnly: true,
+  },
+  {
     key: "d",
     label: "Detach",
     category: "Workspace",

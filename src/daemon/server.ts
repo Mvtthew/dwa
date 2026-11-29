@@ -9,6 +9,7 @@ import type {
 } from "../shared/protocol.ts";
 import {
   type CapsRequest,
+  type CostLimitsRequest,
   FEED_CLEAR_SCOPES,
   type FixDecision,
   type LeaderRequest,
@@ -177,6 +178,10 @@ export function startServer(options: ServerOptions) {
         return json(await workspace.capsInfo());
       case "POST /main/caps":
         return json(await workspace.setCaps(await body<CapsRequest>(request)));
+      case "GET /costs/limits":
+        return json(await workspace.costLimitsInfo());
+      case "POST /costs/limits":
+        return json(await workspace.setCostLimits(await body<CostLimitsRequest>(request)));
       case "GET /main/leader":
         return json(await workspace.leaderInfo());
       case "POST /main/leader":

@@ -51,6 +51,9 @@ const KeysSchema = z.strictObject({
  */
 const DefaultsSchema = z.strictObject(capabilityFields).superRefine(refuseBothToolLists);
 
+/** How many `[main] cost_limits` there may be. */
+export const MAX_COST_LIMITS = 8;
+
 /**
  * The main session. It runs as a role (`.dwa/roles/main.toml` unless another is named here);
  * a model or effort given here wins over the role's.
@@ -78,6 +81,24 @@ const MainSchema = z.strictObject({
    */
   max_subleaders: z.number().int().min(1).max(20).optional(),
   max_workers: z.number().int().min(1).max(20).optional(),
+  /**
+   * Amounts in dollars at which the workspace says that the main session and its agents have
+   * spent that much since the main session began. A warning only: nothing is stopped.
+   */
+  cost_limits: z.array(z.number().positive().max(100000)).max(MAX_COST_LIMITS).optional(),
+});
+
+/**
+ * What tells a program outside dwa that the workspace changed. Only the personal config is
+ * read for it: a project's file must not make dwa run a command.
+ */
+const MonitorSchema = z.strictObject({
+  /**
+   * A shell command run when something a monitor would show changed (an agent started, asks,
+   * reports, ends, ...), at most about once a second. It gets `DWA_PROJECT`, `DWA_SOCKET` and
+   * `DWA_EVENT` and reads the state itself (`GET /state` on the socket).
+   */
+  command: z.string().min(1).optional(),
 });
 
 /** An MCP server roles can list by name. The fields are those of Claude Code's MCP config. */
@@ -146,6 +167,7 @@ const ConfigSchema = z.strictObject({
     .refine((servers) => !(APP_NAME in servers), `"${APP_NAME}" is the workspace's own server`)
     .default({}),
   plugins: catalogue(PluginSchema).default({}),
+  monitor: MonitorSchema.optional(),
 });
 
 export type Profile = z.infer<typeof ProfileSchema>;
@@ -157,6 +179,8 @@ export type Config = z.infer<typeof ConfigSchema> & {
   userDefaults?: Capabilities;
   /** `[defaults]` of the project's config alone, for the same reason. */
   projectDefaults?: Capabilities;
+  /** The project's config has a `[monitor] command`, which is not used. Not a key of either file. */
+  projectMonitor?: true;
 };
 export type AgentConfig = z.infer<typeof AgentSchema>;
 export type LayoutConfig = z.infer<typeof LayoutSchema>;
@@ -212,7 +236,7 @@ export function parseConfig(text: string, source: string, base?: string): Config
 /**
  * Project settings override personal ones. Profiles, keys, layout and the two catalogues are
  * merged entry by entry; the list of agents to start is the project's when it has one, otherwise
- * the personal one.
+ * the personal one. `[monitor]` is the personal file's alone.
  */
 export function mergeConfig(user: Config, project: Config): Config {
   return {
@@ -229,6 +253,9 @@ export function mergeConfig(user: Config, project: Config): Config {
     main: { ...user.main, ...project.main },
     mcp: { ...user.mcp, ...project.mcp },
     plugins: { ...user.plugins, ...project.plugins },
+    // The personal file's alone: see `MonitorSchema`.
+    ...(user.monitor ? { monitor: user.monitor } : {}),
+    ...(project.monitor?.command !== undefined ? { projectMonitor: true as const } : {}),
   };
 }
 

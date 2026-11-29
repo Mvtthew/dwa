@@ -617,6 +617,33 @@ describe("the leader mode switch", () => {
     await expect(workspace.setCaps({ subleaders: 5 })).rejects.toThrow("[main] max_subleaders = 2");
   });
 
+  test("the limits on cost are written to the personal config, sorted, and taken away again", async () => {
+    await workspace.up();
+    expect(await workspace.costLimitsInfo()).toEqual({ limits: [], project: false });
+    expect(await workspace.setCostLimits({ limits: [] })).toEqual({ limits: [], project: false });
+    expect(existsSync(personal())).toBe(false);
+    await expect(workspace.setCostLimits({ limits: [5, 0] })).rejects.toThrow("above 0");
+    await expect(workspace.setCostLimits({ limits: [1, 2, 3, 4, 5, 6, 7, 8, 9] })).rejects.toThrow(
+      "at most 8",
+    );
+
+    expect(await workspace.setCostLimits({ limits: [10, 2.5, 10] })).toEqual({
+      limits: [2.5, 10],
+      project: false,
+    });
+    expect(readFileSync(personal(), "utf8")).toBe("[main]\ncost_limits = [2.5, 10]\n");
+    expect(respawns()).toBe(0);
+    expect(await workspace.setCostLimits({ limits: [5] })).toMatchObject({ limits: [5] });
+    expect(readFileSync(personal(), "utf8")).toBe("[main]\ncost_limits = [5]\n");
+    expect(await workspace.setCostLimits({ limits: [] })).toMatchObject({ limits: [] });
+    expect(readFileSync(personal(), "utf8")).not.toContain("cost_limits");
+
+    // What the project's file sets is changed there.
+    saveMain({ cost_limits: [3] }, "test", "project", { projectRoot: dir, env });
+    expect(await workspace.costLimitsInfo()).toEqual({ limits: [3], project: true });
+    await expect(workspace.setCostLimits({ limits: [4] })).rejects.toThrow("[main] cost_limits");
+  });
+
   test("is refused when the project's config decides", async () => {
     const before = readFileSync(join(dir, ".dwa", "config.toml"), "utf8");
     saveMain({ leader: true }, "test", "project", { projectRoot: dir, env });

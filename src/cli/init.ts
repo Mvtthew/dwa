@@ -75,6 +75,9 @@ effort = "medium"       # low, medium, high, xhigh or max
 # restart): sessions that lead a part, and agents of each leading session, the main one included.
 # max_subleaders = 3
 # max_workers = 4
+# Amounts in dollars at which you are warned that the main session and its agents have spent
+# that much since it began (also set in the cost limits popup). A warning only.
+# cost_limits = [5, 10, 25]
 
 # What every session gets unless its role says otherwise. A role's own value wins, and a value
 # given for one agent or workflow step wins over the role.

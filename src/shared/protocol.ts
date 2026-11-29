@@ -182,6 +182,29 @@ export interface CapsRequest {
   workers?: number;
 }
 
+/** The amounts at which the workspace warns about what has been spent, as the config files are now. */
+export interface CostLimitsInfo {
+  /** Dollars, lowest first; empty for none. */
+  limits: number[];
+  /** The project's config sets them: that file wins, so they are changed there. */
+  project: boolean;
+}
+
+export interface CostLimitsRequest {
+  /** Dollars; an empty list takes the limits away. */
+  limits: number[];
+}
+
+/** What a session's work came to since the main session began, for a monitor outside dwa. */
+export interface Tally {
+  /** Agents started since the main session began, the ones that are gone included. */
+  started: number;
+  /** Those of them that have reported their result or have ended. */
+  done: number;
+  /** The latest of those, newest first. */
+  recent: { name: string; role: string | null; result: string | null }[];
+}
+
 export interface LeaderRequest {
   on: boolean;
   /** How to restart the main session; without it the answer is `ask`. */
@@ -296,7 +319,15 @@ export interface WorkspaceState {
    * What the main session and every agent started since it began have spent, the ones that
    * are gone included. Absent while nothing is known.
    */
-  costs?: { totalUsd: number };
+  costs?: {
+    totalUsd: number;
+    /** `[main] cost_limits`, lowest first; absent when there are none. */
+    limits?: number[];
+    /** The highest of those limits that has been passed; null when none has. */
+    crossed?: number | null;
+  };
+  /** How many agents were started since the main session began and how many are done. */
+  tally?: Tally;
   /** Questions waiting for an answer, oldest first. */
   questions: QuestionInfo[];
   /** Latest messages sent to the user, newest first. */
@@ -396,6 +427,7 @@ export type WizardKind =
   | "messages"
   | "feed"
   | "leader"
+  | "limits"
   | "fixes";
 
 /** Everything the daemon can show in a popup: the wizards, the question queue, the command menu. */
@@ -410,6 +442,7 @@ export const POPUP_KINDS: readonly PopupKind[] = [
   "messages",
   "feed",
   "leader",
+  "limits",
   "fixes",
   "questions",
   "palette",

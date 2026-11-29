@@ -41,6 +41,8 @@ let roles: Record<string, string>;
 /** Other files the workspace can see, by full path, and the commands on PATH. */
 let disk: Record<string, string>;
 let commands: string[];
+/** What the workspace said had changed, for a monitor outside it. */
+let changes: string[];
 
 /** The size of a pane's cell in the layout last applied, as "WxH"; null when it has none. */
 function cell(pane: string): string | null {
@@ -59,6 +61,7 @@ beforeEach(() => {
   roles = {};
   disk = {};
   commands = [];
+  changes = [];
   store = new Store(":memory:");
   let id = 0;
   workspace = new Workspace({
@@ -86,6 +89,7 @@ beforeEach(() => {
     env: {},
     newId: () => `id-${++id}`,
     now: () => 1000 + id,
+    changed: (reason) => changes.push(reason),
   });
 });
 
@@ -1487,6 +1491,82 @@ describe("live state", () => {
     expect(await workspace.agentId("2")).toBe(second);
     expect(await workspace.agentId("api-dev")).toBe(second);
     expect(await workspace.agentId("9")).toBeNull();
+  });
+
+  test("a limit on cost that is passed is said once, and the state carries it", async () => {
+    config.main = { cost_limits: [2, 1, 5] };
+    await workspace.up();
+    const cost = async (agentId: string, usd: number) => {
+      workspace.statusline({ agentId, data: { cost: { total_cost_usd: usd } } });
+      // The check reads the config, so it ends a moment later.
+      await Bun.sleep(0);
+    };
+    const told = () =>
+      store
+        .feedAfter(0, 100, 400, 0)
+        .filter((item) => item.title.startsWith("cost passed"))
+        .map((item) => item.title);
+    await cost("id-1", 0.5);
+    expect((await workspace.state()).costs).toEqual({
+      totalUsd: 0.5,
+      limits: [1, 2, 5],
+      crossed: null,
+    });
+    expect(told()).toEqual([]);
+
+    // Two limits passed together are said as the higher one.
+    const dev = await workspace.spawn({ name: "dev", role: "explore" });
+    await cost(dev.id, 1.75);
+    expect((await workspace.state()).costs).toMatchObject({ totalUsd: 2.25, crossed: 2 });
+    expect(told()).toEqual(["cost passed $2: $2.25 spent since the main session began"]);
+    await cost(dev.id, 2);
+    expect(told()).toHaveLength(1);
+    expect(changes).toContain("lifecycle");
+
+    // A cleared main conversation starts the count again, and the limits with it.
+    await workspace.spawn({ name: "tick" });
+    workspace.hook({ agentId: "id-1", event: "SessionStart", input: { source: "clear" } });
+    const later = await workspace.spawn({ name: "later", role: "explore" });
+    await cost(later.id, 1.2);
+    expect((await workspace.state()).costs).toMatchObject({ crossed: 1 });
+    expect(told()).toHaveLength(2);
+  });
+
+  test("without limits the state's costs are the total alone", async () => {
+    await workspace.up();
+    workspace.statusline({ agentId: "id-1", data: { cost: { total_cost_usd: 3 } } });
+    await Bun.sleep(0);
+    expect((await workspace.state()).costs).toEqual({ totalUsd: 3 });
+  });
+
+  test("the tally counts the agents started since main began and the ones that are done", async () => {
+    await workspace.up();
+    expect((await workspace.state()).tally).toBeUndefined();
+    await workspace.spawn({ name: "one", role: "explore" });
+    await workspace.spawn({ name: "two", role: "explore" });
+    expect((await workspace.state()).tally).toEqual({ started: 2, done: 0, recent: [] });
+    await workspace.stop("one");
+    expect((await workspace.state()).tally).toEqual({
+      started: 2,
+      done: 1,
+      recent: [{ name: "one", role: "explore", result: null }],
+    });
+  });
+
+  test("a monitor is told when an agent starts, changes what it does, and ends", async () => {
+    await workspace.up();
+    const dev = await workspace.spawn({ name: "dev", role: "explore" });
+    expect(changes).toContain("spawn");
+    changes.length = 0;
+    workspace.hook({ agentId: dev.id, event: "UserPromptSubmit", input: {} });
+    expect(changes).toEqual(["activity"]);
+    // More work of the same kind is not news.
+    workspace.hook({ agentId: dev.id, event: "PreToolUse", input: { tool_name: "Read" } });
+    expect(changes).toEqual(["activity"]);
+    workspace.hook({ agentId: dev.id, event: "PermissionRequest", input: { tool_name: "Bash" } });
+    expect(changes).toEqual(["activity", "activity"]);
+    await workspace.stop("dev");
+    expect(changes).toContain("lifecycle");
   });
 
   test("missing statusline fields are null, not guessed", async () => {

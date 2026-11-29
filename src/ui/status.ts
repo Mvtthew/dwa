@@ -119,6 +119,7 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
         lines.push([dim("not running")]);
       }
       lines.push([], ...meter(model.context, width));
+      if (model.spend) lines.push(...meter(model.spend, width));
 
       lines.push([], [bold("USAGE")]);
       for (const limit of model.limits) lines.push(...meter(limit, width));

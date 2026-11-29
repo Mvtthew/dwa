@@ -885,6 +885,7 @@ describe("the top bar", () => {
       "Feed",
       "│",
       "Report",
+      "Cost",
       "│",
       "? 2",
       "✉ 1",
@@ -916,7 +917,7 @@ describe("the top bar", () => {
     await harness.renderOnce();
     const line = harness.captureCharFrame().split("\n")[0] ?? "";
     expect(line).toContain(
-      "Workflows  Agents  Panes  Workspace  │  Shell  Feed  │  Report  │  ? 2  ✉ 1",
+      "Workflows  Agents  Panes  Workspace  │  Shell  Feed  │  Report  Cost  │  ? 2  ✉ 1",
     );
     for (const label of ["Agents", "Shell", "Feed", "Report", "? 2", "✉ 1"]) {
       await harness.mockMouse.click(line.indexOf(label), 0);
