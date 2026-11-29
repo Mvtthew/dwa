@@ -157,6 +157,14 @@ export function startServer(options: ServerOptions) {
       case "POST /layout/resized":
         workspace.resized();
         return json({ ok: true });
+      case "POST /down/confirm": {
+        const { x } = await body<{ x?: unknown }>(request);
+        const column = typeof x === "number" && Number.isFinite(x) ? Math.round(x) : undefined;
+        workspace.confirmStop(
+          column === undefined ? undefined : Math.max(0, Math.min(column, 1000)),
+        );
+        return json({ ok: true });
+      }
       case "POST /detach":
         await workspace.detach();
         return json({ ok: true });

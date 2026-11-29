@@ -77,7 +77,7 @@ bun run dwa agent stop explore      # end its session
 bun run dwa down                    # stop everything
 ```
 
-Closing the terminal leaves everything running; `dwa attach` brings it back.
+Closing the terminal leaves everything running; `dwa attach` brings it back. Leaving the main session (`/exit`, or Ctrl+C twice) stops the workspace, as `dwa down` does: its agents end with it. The top bar ends with two buttons for the same choice: **Detach** lets the terminal go and keeps everything running, **Stop** ends every session after asking once.
 
 ### Talking to agents
 
@@ -206,6 +206,7 @@ Press `Ctrl+Q`, release, then:
 | `p`      | Menu: sessions, agents, workflows, shell, stop          |
 | `z`      | Zoom the focused pane, and again to restore             |
 | `d`      | Detach (everything keeps running)                       |
+| `D`      | Stop the workspace (asks first)                         |
 | `Ctrl+Q` | Send a real Ctrl+Q to the program in the pane           |
 
 Popups are drawn on the black of your terminal's palette with its white for text, so they stand out from the panes behind them.

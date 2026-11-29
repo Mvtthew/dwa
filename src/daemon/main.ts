@@ -108,6 +108,8 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
     loadConfig: () => loadConfig(projectRoot, env),
     env,
     changed: (reason) => monitor.poke(reason),
+    // Not at once: the request that found the main session gone is answered first.
+    onMainExit: () => setTimeout(() => shutdown(), 50),
   });
   workspace.messaging.onQuestionClosed(() => monitor.poke("answer"));
 

@@ -116,7 +116,18 @@ async function attach(projectRoot: string): Promise<number> {
     stdout: "inherit",
     stderr: "inherit",
   });
-  return proc.exited;
+  const code = await proc.exited;
+  // tmux has said that it detached or that its server exited; say what that means here.
+  const up = await call<WorkspaceState>(projectRoot, "GET", "/state").then(
+    (state) => state.up,
+    () => false,
+  );
+  console.log(
+    up
+      ? `The workspace keeps running. \`${APP_NAME} attach\` returns to it, \`${APP_NAME} down\` stops it.`
+      : "Workspace stopped.",
+  );
+  return code;
 }
 
 function printAgents(agents: AgentInfo[]): void {
@@ -271,6 +282,7 @@ async function keyCommand(projectRoot: string, args: string[]): Promise<number> 
     else if (action === "feed") await call(projectRoot, "POST", "/feed/toggle");
     else if (action === "zoom") await call(projectRoot, "POST", "/zoom/toggle");
     else if (action === "relayout") await call(projectRoot, "POST", "/layout/resized");
+    else if (action === "stop") await call(projectRoot, "POST", "/down/confirm");
   } catch (error) {
     const message =
       action === "open" && /^No agent/.test((error as Error).message)

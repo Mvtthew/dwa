@@ -725,6 +725,7 @@ export const REPORT_SUBJECT = "report";
 export type TopbarAction =
   | { menu: ShortcutCategory }
   | { toggle: "shell" | "feed" }
+  | { workspace: "detach" | "stop" }
   | { popup: "questions" | "messages" | "fixes" | "limits"; subject?: string };
 
 export interface TopbarSegment {
@@ -743,8 +744,9 @@ export interface TopbarSegment {
  * The top bar, left to right: the shortcut categories (each opens its dropdown), the pane
  * toggles, the button for reporting a problem, what was spent (it opens the limits on that),
  * what waits for the user (proposed fixes, open
- * questions, unread messages), and the keys at
- * the right edge when there is room. Segments that do not fit are left out from the right.
+ * questions, unread messages). At the right edge are the buttons that leave the workspace
+ * (detach, and stop, which asks first), and before them the keys, each when there is room.
+ * Segments that do not fit are left out from the right.
  */
 export function topbarModel(state: WorkspaceState | null, width: number): TopbarSegment[] {
   const parts: Omit<TopbarSegment, "x">[] = [];
@@ -791,10 +793,25 @@ export function topbarModel(state: WorkspaceState | null, width: number): Topbar
     segments.push({ ...part, x });
     x += part.text.length;
   }
+  const leave: Omit<TopbarSegment, "x">[] = [
+    { text: " Detach ", action: { workspace: "detach" } },
+    { text: " Stop ", action: { workspace: "stop" } },
+  ];
+  const leaveWidth = leave.reduce((sum, part) => sum + part.text.length, 0);
+  // Both or neither, with a column between them and what is on the left.
+  let right = width;
+  if (x + 1 + leaveWidth <= width) right = width - leaveWidth;
   const prefix = formatKey(state?.keyPrefix ?? DEFAULT_KEY_PREFIX);
   const keys = `${prefix} then key · Alt+key `;
-  if (x + keys.length + 2 <= width) {
-    segments.push({ text: keys, x: width - keys.length, quiet: true });
+  const divider = right < width ? "│" : "";
+  if (x + 2 + keys.length + divider.length <= right) {
+    segments.push({ text: keys, x: right - divider.length - keys.length, quiet: true });
+    if (divider) segments.push({ text: divider, x: right - divider.length, quiet: true });
+  }
+  let at = right;
+  for (const part of right < width ? leave : []) {
+    segments.push({ ...part, x: at });
+    at += part.text.length;
   }
   return segments;
 }

@@ -43,6 +43,8 @@ let disk: Record<string, string>;
 let commands: string[];
 /** What the workspace said had changed, for a monitor outside it. */
 let changes: string[];
+/** How often the workspace said it had stopped because the main session ended. */
+let mainExits: number;
 
 /** The size of a pane's cell in the layout last applied, as "WxH"; null when it has none. */
 function cell(pane: string): string | null {
@@ -62,6 +64,7 @@ beforeEach(() => {
   disk = {};
   commands = [];
   changes = [];
+  mainExits = 0;
   store = new Store(":memory:");
   let id = 0;
   workspace = new Workspace({
@@ -90,6 +93,7 @@ beforeEach(() => {
     newId: () => `id-${++id}`,
     now: () => 1000 + id,
     changed: (reason) => changes.push(reason),
+    onMainExit: () => mainExits++,
   });
 });
 
@@ -188,6 +192,41 @@ describe("up", () => {
     const second = await workspace.up();
     expect(tmux.commands("kill-server")).toHaveLength(1);
     expect(second.main?.sessionId).not.toBe(first.main?.sessionId);
+  });
+
+  test("stops when the user leaves the main session", async () => {
+    const { main } = await workspace.up();
+    await workspace.spawn({ name: "dev" });
+    workspace.hook({ agentId: main?.id ?? "", event: "SessionStart", input: {} });
+    expect((await workspace.state()).up).toBe(true);
+    expect(mainExits).toBe(0);
+    const pane = tmux.panes.get(main?.paneId ?? "");
+    if (pane) pane.dead = true;
+    const after = await workspace.state();
+    expect(tmux.commands("kill-server")).toHaveLength(1);
+    expect([after.up, after.main, after.agents.length, mainExits]).toEqual([false, null, 0, 1]);
+    expect(store.running()).toEqual([]);
+    // Once: the next look finds nothing more to stop.
+    await workspace.state();
+    expect(mainExits).toBe(1);
+  });
+
+  test("a main session that could not start keeps its pane, and a new one is not stopped for it", async () => {
+    const first = await workspace.up();
+    const pane = tmux.panes.get(first.main?.paneId ?? "");
+    if (pane) pane.dead = true;
+    const failed = await workspace.state();
+    expect([failed.up, failed.main, mainExits]).toEqual([true, null, 0]);
+    expect(tmux.commands("kill-server")).toHaveLength(0);
+
+    // Left after it ran, and found by `up` itself: the workspace it starts stays.
+    const second = await workspace.up();
+    workspace.hook({ agentId: second.main?.id ?? "", event: "SessionStart", input: {} });
+    const left = tmux.panes.get(second.main?.paneId ?? "");
+    if (left) left.dead = true;
+    const third = await workspace.up();
+    expect((await workspace.state()).main?.id).toBe(third.main?.id ?? "none");
+    expect(mainExits).toBe(0);
   });
 });
 
@@ -812,6 +851,13 @@ describe("zoom and detach", () => {
     ]);
     await workspace.detach();
     expect(tmux.commands("detach-client")).toEqual([["detach-client", "-s", "dwa"]]);
+    // Stopping asks first, in a menu under the button or in the middle of the window.
+    workspace.confirmStop(100);
+    workspace.confirmStop();
+    const [under, middle] = tmux.commands("display-menu").slice(-2);
+    expect(under?.slice(0, 6)).toEqual(["display-menu", "-M", "-x", "100", "-y", "6"]);
+    expect(middle?.slice(2, 6)).toEqual(["-x", "C", "-y", "C"]);
+    expect(under?.join(" ")).toContain(" down' -Esc");
     workspace.popup("questions");
     expect(tmux.commands("display-popup").at(-1)?.slice(1, 8)).toEqual([
       "-E",

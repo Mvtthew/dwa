@@ -874,7 +874,7 @@ describe("the top bar", () => {
   });
 
   test("categories, the shell toggle, what waits for the user, and the keys", () => {
-    const segments = topbarModel(busy(), 120);
+    const segments = topbarModel(busy(), 140);
     expect(segments.map((segment) => segment.text.trim()).filter(Boolean)).toEqual([
       "Workflows",
       "Agents",
@@ -890,7 +890,19 @@ describe("the top bar", () => {
       "? 2",
       "✉ 1",
       "Ctrl+Q then key · Alt+key",
+      "│",
+      "Detach",
+      "Stop",
     ]);
+    // The buttons that leave the workspace end at the right edge.
+    const stop = segments.at(-1);
+    expect([(stop?.x ?? 0) + (stop?.text.length ?? 0), stop?.action]).toEqual([
+      140,
+      { workspace: "stop" },
+    ]);
+    expect(topbarHit(segments, 140 - " Detach  Stop ".length)?.action).toEqual({
+      workspace: "detach",
+    });
     expect(segments.find((segment) => segment.text === " Shell ")?.on).toBe(true);
     // A question to the user makes the count stand out.
     expect(segments.find((segment) => segment.text === " ? 2 ")?.tone).toBe("attention");
@@ -907,6 +919,11 @@ describe("the top bar", () => {
     expect(narrow).toContain("Workspace");
     expect(narrow).not.toContain("✉ 1");
     expect(narrow.some((text) => text.includes("Alt+key"))).toBe(false);
+    expect(narrow).not.toContain("Stop");
+    // The buttons come before the keys: a bar with room for one of the two has the buttons.
+    const medium = topbarModel(busy(), 120).map((segment) => segment.text.trim());
+    expect(medium.slice(-2)).toEqual(["Detach", "Stop"]);
+    expect(medium.some((text) => text.includes("Alt+key"))).toBe(false);
   });
 
   test("clicks open a menu at its button, toggle the shell, open the questions", async () => {
@@ -919,7 +936,8 @@ describe("the top bar", () => {
     expect(line).toContain(
       "Workflows  Agents  Panes  Workspace  │  Shell  Feed  │  Report  Cost  │  ? 2  ✉ 1",
     );
-    for (const label of ["Agents", "Shell", "Feed", "Report", "? 2", "✉ 1"]) {
+    expect(line.endsWith(" Detach  Stop ")).toBe(true);
+    for (const label of ["Agents", "Shell", "Feed", "Report", "? 2", "✉ 1", "Detach", "Stop"]) {
       await harness.mockMouse.click(line.indexOf(label), 0);
     }
     harness.renderer.destroy();
@@ -930,6 +948,8 @@ describe("the top bar", () => {
       [{ popup: "fixes", subject: "report" }, line.indexOf("Report") - 1],
       [{ popup: "questions" }, line.indexOf("? 2") - 1],
       [{ popup: "messages" }, line.indexOf("✉ 1") - 1],
+      [{ workspace: "detach" }, line.indexOf("Detach") - 1],
+      [{ workspace: "stop" }, line.indexOf("Stop") - 1],
     ]);
   });
 });

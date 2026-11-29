@@ -21,7 +21,7 @@ import {
 import { callerOrigin, cleanEnv, spawnOrigin } from "../src/shared/env.ts";
 import { type ResolvedSession, resolveSession } from "../src/shared/roles.ts";
 import { SHORTCUTS } from "../src/shared/shortcuts.ts";
-import { buildTmuxConf, menuArgs, tmuxQuote } from "../src/tmux/conf.ts";
+import { buildTmuxConf, menuArgs, stopMenuArgs, tmuxQuote } from "../src/tmux/conf.ts";
 import { parsePaneList } from "../src/tmux/layout.ts";
 import { testRoleFiles } from "./role-files.ts";
 
@@ -507,6 +507,26 @@ describe("tmux helpers", () => {
     // Detach is after the prefix only: Alt+D deletes a word in the programs in the panes.
     expect(conf).toContain("bind d detach-client");
     expect(conf).not.toContain("M-d");
+    // Stopping is a different key from detaching, and asks first.
+    expect(conf).toContain("bind D run-shell -b 'DWA_PROJECT=");
+    expect(conf).toContain(" key stop'");
+    expect(conf).not.toContain("M-D");
+    expect(stopMenuArgs("dwa", { x: 90, top: 2 })).toEqual([
+      "display-menu",
+      "-M",
+      "-x",
+      "90",
+      "-y",
+      "6",
+      "-T",
+      " Stop the workspace? ",
+      "Stop: end every session",
+      "y",
+      "run-shell -b 'dwa down'",
+      "-Esc  keep it running",
+      "",
+      "",
+    ]);
     // Every shortcut is bound after the prefix, the same keys as the menus list.
     for (const entry of SHORTCUTS) expect(conf).toContain(`bind ${entry.key} `);
   });

@@ -114,6 +114,32 @@ export function menuArgs(
 }
 
 /**
+ * tmux arguments for the menu that asks before the workspace is stopped: under the top bar
+ * with its top-left corner at `at`, or in the middle of the window. Leaving the menu (Escape,
+ * a click elsewhere) stops nothing.
+ */
+export function stopMenuArgs(self: string, at?: { x: number; top: number }): string[] {
+  // One item, the hint and two border lines.
+  const height = 4;
+  return [
+    "display-menu",
+    "-M",
+    "-x",
+    at ? String(Math.max(0, at.x)) : "C",
+    "-y",
+    at ? String(at.top + height) : "C",
+    "-T",
+    " Stop the workspace? ",
+    "Stop: end every session",
+    "y",
+    `run-shell -b ${tmuxQuote(`${self} down`)}`,
+    "-Esc  keep it running",
+    "",
+    "",
+  ];
+}
+
+/**
  * The private tmux server's config. Terminal settings are the ones verified with Claude Code in
  * docs/spikes.md (S1). Shortcuts are reached through a prefix key (Ctrl+Q by default), which
  * works on every keyboard layout. The same actions are also bound to Alt for terminals that send

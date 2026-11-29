@@ -102,6 +102,9 @@ export async function runUi(view: UiView, projectRoot: string): Promise<never> {
         ? createTopbarView(renderer, (action, x) => {
             if ("menu" in action) return post("/menu", { category: action.menu, x });
             if ("toggle" in action) return post(`/${action.toggle}/toggle`);
+            if ("workspace" in action) {
+              return action.workspace === "detach" ? post("/detach") : post("/down/confirm", { x });
+            }
             return post("/popup", { kind: action.popup, subject: action.subject });
           })
         : createStatusView(renderer, {

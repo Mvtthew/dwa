@@ -76,6 +76,14 @@ export const SHORTCUTS: readonly Shortcut[] = [
     action: { tmux: "detach-client" },
     prefixOnly: true,
   },
+  {
+    key: "D",
+    label: "Stop workspace",
+    category: "Workspace",
+    // Asks first: it ends every session.
+    action: { key: ["stop"] },
+    prefixOnly: true,
+  },
 ];
 
 export const SHORTCUT_HINTS: readonly ShortcutHint[] = [

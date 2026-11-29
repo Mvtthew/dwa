@@ -108,7 +108,7 @@ import {
 } from "../shared/tools.ts";
 import { treeOrder } from "../shared/tree.ts";
 import { listWorkflows, type WorkflowSummary } from "../shared/workflow.ts";
-import { menuArgs, popupArgs, selfCommand, tmuxQuote } from "../tmux/conf.ts";
+import { menuArgs, popupArgs, selfCommand, stopMenuArgs, tmuxQuote } from "../tmux/conf.ts";
 import type { TmuxRunner } from "../tmux/driver.ts";
 import {
   applyLayout,
@@ -303,6 +303,11 @@ export interface WorkspaceDeps {
    * return at once and never wait for a call on this workspace.
    */
   changed?: (reason: string) => void;
+  /**
+   * Called once the workspace has been stopped because the main session ended. The daemon
+   * exits on it, as it does after `down`. It must return at once.
+   */
+  onMainExit?: () => void;
 }
 
 /**
@@ -399,6 +404,8 @@ export class Workspace {
   private layoutOwed = false;
   /** A shown pane went away by itself; the next state request puts the layout right. */
   private layoutStale = false;
+  /** The main session's program has ended by itself; the workspace is stopped at the next `state`. */
+  private mainExited = false;
   /** The shown agent that last had the focus. */
   private lastFocused: string | null = null;
 
@@ -477,6 +484,14 @@ export class Workspace {
   state(): Promise<WorkspaceState> {
     return this.serial(async () => {
       const state = await this.snapshot();
+      if (this.mainExited) {
+        // The workspace is the main session's: when the user leaves that, everything ends,
+        // as with `down`.
+        this.mainExited = false;
+        await this.killServer();
+        this.deps.onMainExit?.();
+        return this.snapshot();
+      }
       if (!this.layoutStale || !state.up) return state;
       await this.relayout();
       return this.snapshot();
@@ -489,6 +504,8 @@ export class Workspace {
       if (before.up && before.main) return before;
       // A session without a live main pane cannot be repaired in place; start clean.
       if (await hasSession(this.deps.run)) await this.killServer();
+      // What that snapshot found is dealt with here: the new workspace is not to be stopped for it.
+      this.mainExited = false;
 
       const config = await this.deps.loadConfig();
       const profile = resolveProfile(config, { workspaceProfile: request.profile }, this.env);
@@ -984,6 +1001,16 @@ export class Workspace {
     const self = selfCommand(this.deps.selfArgv, this.deps.projectRoot);
     // The bar is the window's first pane: its border line is row 0 and its text row 1.
     this.deps.run(menuArgs(self, category, x, TOP_BAR_HEIGHT + 1)).catch(() => undefined);
+  }
+
+  /**
+   * Asks on the attached terminal whether to stop the workspace: a small menu under the top
+   * bar at column `x`, or in the middle of the window without one. Returns at once, like `menu`.
+   */
+  confirmStop(x?: number): void {
+    const self = selfCommand(this.deps.selfArgv, this.deps.projectRoot);
+    const at = x === undefined ? undefined : { x, top: TOP_BAR_HEIGHT + 1 };
+    this.deps.run(stopMenuArgs(self, at)).catch(() => undefined);
   }
 
   /** Gives the main session the whole window, or the layout back when it already has it. */
@@ -1632,6 +1659,11 @@ export class Workspace {
         if (pane && row.kind === "agent") await killPane(run, row.paneId).catch(() => undefined);
         // Its room, if it was shown, goes to the others.
         if (row.kind === "agent") this.layoutStale = true;
+        // A main session that ran and has ended was left by the user. One that never got as
+        // far as its first hook could not start: its pane stays, with what it printed.
+        if (row.kind === "main" && pane?.dead && row.activity !== "starting") {
+          this.mainExited = true;
+        }
         this.markStopped(row.id);
         continue;
       }
