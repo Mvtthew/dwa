@@ -507,6 +507,9 @@ describe("tmux helpers", () => {
     // Detach is after the prefix only: Alt+D deletes a word in the programs in the panes.
     expect(conf).toContain("bind d detach-client");
     expect(conf).not.toContain("M-d");
+    // Review fixes too: Option+Right arrives as Alt+F on macOS terminals.
+    expect(conf).toContain("bind f display-popup ");
+    expect(conf).not.toContain("M-f");
     // Stopping is a different key from detaching, and asks first.
     expect(conf).toContain("bind D run-shell -b 'DWA_PROJECT=");
     expect(conf).toContain(" key stop'");

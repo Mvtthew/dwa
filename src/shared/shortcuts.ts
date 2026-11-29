@@ -44,7 +44,14 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { key: "r", label: "Role settings", category: "Agents", action: { popup: "roles" } },
   { key: "q", label: "Answer questions", category: "Agents", action: { popup: "questions" } },
   { key: "l", label: "Leader mode", category: "Agents", action: { popup: "leader" } },
-  { key: "f", label: "Review fixes", category: "Agents", action: { popup: "fixes" } },
+  {
+    key: "f",
+    label: "Review fixes",
+    category: "Agents",
+    action: { popup: "fixes" },
+    // Option+Right is sent as Alt+F (a word forward) by macOS terminals.
+    prefixOnly: true,
+  },
   ...Array.from(
     { length: 9 },
     (_, i): Shortcut => ({
