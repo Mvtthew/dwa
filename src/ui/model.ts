@@ -694,12 +694,11 @@ export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
             note: state.costs?.crossed != null ? `passed ${dollars(state.costs.crossed)}` : null,
           }
         : null,
-    // The main session's too, not the freshest report of any session: sessions report at
-    // different moments and may run under another profile, so the numbers would change with
-    // whichever session was last looked at.
+    // The account's, as the daemon keeps them for the main session's profile: the main
+    // session alone repeats an old figure while it waits and its agents spend.
     limits: [
-      limitMeter("5 hours", main?.fiveHour, nowMs),
-      limitMeter("7 days", main?.sevenDay, nowMs),
+      limitMeter("5 hours", state.usage ? state.usage.fiveHour : main?.fiveHour, nowMs),
+      limitMeter("7 days", state.usage ? state.usage.sevenDay : main?.sevenDay, nowMs),
     ],
     waiting: everyone
       .filter((agent) => agent.activity === "needs_user")

@@ -1461,6 +1461,41 @@ describe("live state", () => {
     expect(workspace.statusline({ agentId: "nobody", data: {} })).toBe("");
   });
 
+  test("the usage limits are the freshest any session of the profile reported", async () => {
+    await workspace.up();
+    const report = (agentId: string, fiveHour: number, resetsAt = 1795559400) =>
+      workspace.statusline({
+        agentId,
+        data: {
+          rate_limits: {
+            five_hour: { used_percentage: fiveHour, resets_at: resetsAt },
+            seven_day: { used_percentage: 12, resets_at: 1795766400 },
+          },
+        },
+      });
+    expect((await workspace.state()).usage).toBeUndefined();
+    report("id-1", 5);
+    const dev = await workspace.spawn({ name: "dev", role: "explore", task: "x", from: "id-1" });
+    report(dev.id, 8);
+    // The main session waits and repeats what its last answer told it.
+    report("id-1", 5);
+    expect((await workspace.state()).usage?.fiveHour).toEqual({
+      usedPercent: 8,
+      resetsAt: 1795559400,
+    });
+    // What an agent used counts after it has ended, and a report without limits takes nothing.
+    await workspace.stop(dev.id);
+    workspace.statusline({ agentId: "id-1", data: {} });
+    expect((await workspace.state()).usage?.fiveHour?.usedPercent).toBe(8);
+    // A new window starts lower, and an old report that comes after it is not believed.
+    report("id-1", 1, 1795559400 + 5 * 3600);
+    report("id-1", 8);
+    expect((await workspace.state()).usage).toEqual({
+      fiveHour: { usedPercent: 1, resetsAt: 1795559400 + 5 * 3600 },
+      sevenDay: { usedPercent: 12, resetsAt: 1795766400 },
+    });
+  });
+
   test("what the sessions spend is kept, summed per part and for the main session's time", async () => {
     roles = { lead: "lead = true" };
     await workspace.up();

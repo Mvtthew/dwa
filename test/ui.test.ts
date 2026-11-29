@@ -211,6 +211,12 @@ describe("model", () => {
       [19, "in 2h 5m"],
       [92, "in 2d 14h"],
     ]);
+    // What the daemon keeps for the account is fresher than what the main session repeats.
+    const usage = { fiveHour: { usedPercent: 24, resetsAt: NOW / 1000 + 3600 }, sevenDay: null };
+    expect(statusModel({ ...state, usage }, NOW).limits.map((limit) => limit.value)).toEqual([
+      "24%",
+      null,
+    ]);
     // The counts of the agents pane: what needs the user first, and no state nobody is in.
     expect(agentsSummary(state)).toBe("1 needs you · 1 working");
     expect(

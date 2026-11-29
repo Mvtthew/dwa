@@ -138,6 +138,7 @@ import { type LayoutPanes, layoutString, paneOrder, planLayout } from "../tmux/p
 import {
   costAfter,
   crossedLimit,
+  fresherLimit,
   parseStatusline,
   reduceHook,
   sessionLine,
@@ -369,6 +370,11 @@ export class Workspace {
   private queue: Promise<unknown> = Promise.resolve();
   /** Latest statusline figures per agent. Refreshed every few seconds, so not persisted. */
   private readonly telemetry = new Map<string, Telemetry>();
+  /**
+   * The usage limits per profile, the freshest of what its sessions reported (`fresherLimit`).
+   * Kept when a session ends: what it used still counts against the account.
+   */
+  private readonly usage = new Map<string, NonNullable<WorkspaceState["usage"]>>();
   /** What each running session was started with, in short form; null when it was not recorded. */
   private readonly capabilities = new Map<string, SessionSummary | null>();
   /** What to tell a session once it is back after a restart or a change, by agent id. */
@@ -1608,7 +1614,14 @@ export class Workspace {
     const row = this.deps.store.getRunning(request.agentId);
     if (!row) return "";
     const telemetry = parseStatusline(request.data, this.now());
-    if (telemetry) this.telemetry.set(request.agentId, telemetry);
+    if (telemetry) {
+      this.telemetry.set(request.agentId, telemetry);
+      const known = this.usage.get(row.profile);
+      this.usage.set(row.profile, {
+        fiveHour: fresherLimit(known?.fiveHour ?? null, telemetry.fiveHour),
+        sevenDay: fresherLimit(known?.sevenDay ?? null, telemetry.sevenDay),
+      });
+    }
     // Kept with the row, so what a session spent is known after it has ended.
     if (telemetry?.costUsd != null) {
       const before = this.deps.store.spend(request.agentId);
@@ -1764,6 +1777,7 @@ export class Workspace {
     const limits = total !== null ? await this.costLimits() : [];
     const epoch = parseJson<{ at: number }>(store.getMeta(META_COST_EPOCH));
     const tally = up && main ? store.tallySince(epoch?.at ?? 0, TALLY_RECENT) : null;
+    const usage = main ? this.usage.get(main.profile) : undefined;
 
     return {
       projectRoot,
@@ -1780,6 +1794,7 @@ export class Workspace {
             },
           }
         : {}),
+      ...(usage && (usage.fiveHour || usage.sevenDay) ? { usage } : {}),
       ...(tally && tally.started > 0 ? { tally } : {}),
       questions,
       // Only messages from this run of the workspace; older ones belong to sessions that are gone.

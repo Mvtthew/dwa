@@ -95,6 +95,27 @@ function limit(value: unknown): Telemetry["fiveHour"] {
   return { usedPercent, resetsAt: number(resets_at) };
 }
 
+/** Reset times this close together (seconds) are the same window, told a little differently. */
+const SAME_WINDOW = 60;
+
+/**
+ * The limit to believe of two reports about one account. A session tells what it learnt with
+ * its own last answer from the model, so one that waits keeps repeating an old figure while
+ * the others spend. The window that ends later is the newer one, and within one window the
+ * use only grows, so the higher figure is the later one. Without both reset times nothing can
+ * be compared and the new report is taken.
+ */
+export function fresherLimit(
+  known: Telemetry["fiveHour"],
+  reported: Telemetry["fiveHour"],
+): Telemetry["fiveHour"] {
+  if (!reported) return known;
+  if (!known || known.resetsAt === null || reported.resetsAt === null) return reported;
+  if (reported.resetsAt > known.resetsAt + SAME_WINDOW) return reported;
+  if (reported.resetsAt < known.resetsAt - SAME_WINDOW) return known;
+  return reported.usedPercent >= known.usedPercent ? reported : known;
+}
+
 /**
  * What a session's own status line says: its role, the model, how full the context is and the
  * cost so far, each only when known. Claude Code keeps a row for the status line whether or not

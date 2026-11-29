@@ -326,6 +326,12 @@ export interface WorkspaceState {
     /** The highest of those limits that has been passed; null when none has. */
     crossed?: number | null;
   };
+  /**
+   * The usage limits of the account the main session runs under (its profile), from the
+   * freshest report of any session of that profile, the ones that are gone included: a session
+   * only knows what its own last answer told it. Absent while no session has reported.
+   */
+  usage?: { fiveHour: UsageLimit | null; sevenDay: UsageLimit | null };
   /** How many agents were started since the main session began and how many are done. */
   tally?: Tally;
   /** Questions waiting for an answer, oldest first. */
