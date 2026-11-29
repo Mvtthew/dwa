@@ -41,7 +41,7 @@ const FILES = {
 describe("the roles a session can hand work to", () => {
   test("takes when_to_use, then the description, from project and personal roles", () => {
     expect(guideEntries(context(FILES))).toEqual([
-      { name: "bare", guidance: "" },
+      { name: "bare", guidance: "", model: "sonnet" },
       { name: "developer", guidance: "Implements a scoped change." },
       { name: "explore", guidance: "Use for questions about the code.\nNot for changes." },
       { name: "runner", guidance: "Runs tests and builds." },
@@ -71,9 +71,9 @@ describe("the roles a session can hand work to", () => {
       [
         "# Roles you can hand work to",
         "",
-        "Start one with spawn_agent (role, task). This list is from the start of your session; list_roles gives the current one.",
+        "Start one with spawn_agent (role, task). After a name is the model and effort its sessions run with. This list is from the start of your session; list_roles gives the current one.",
         "",
-        "- bare",
+        "- bare (sonnet)",
         "- developer: Implements a scoped change.",
         "- explore:",
         "  Use for questions about the code.",
@@ -134,5 +134,20 @@ describe("the workflows a leader can start", () => {
       '- child: cannot be started here, it runs with the profile "chrome"',
     );
     expect(roleGuidePrompt(guideEntries(context(files), { profiles: [] }))).toBe("");
+  });
+
+  test("a role is listed with the model and effort its sessions run with", () => {
+    const files = {
+      [`${ROLES}/planner.toml`]: 'description = "Plans."\nmodel = "opus"\neffort = "high"',
+      [`${ROLES}/child.toml`]: 'extends = "planner"\neffort = "low"',
+      [`${ROLES}/plain.toml`]: 'description = "Works."',
+    };
+    const defaults = { model: "sonnet", effort: "medium" };
+    expect(roleGuideList(guideEntries(context(files), { defaults }))).toBe(
+      "- child (opus, low)\n- plain (sonnet, medium): Works.\n- planner (opus, high): Plans.",
+    );
+    expect(roleGuideList(guideEntries(context(files)))).toBe(
+      "- child (opus, low)\n- plain: Works.\n- planner (opus, high): Plans.",
+    );
   });
 });

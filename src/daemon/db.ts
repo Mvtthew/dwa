@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import type { CostRow } from "../shared/cost.ts";
 import type {
   AgentActivity,
   AgentKind,
@@ -688,6 +689,24 @@ export class Store {
       )
       .get(since) as { total: number | null };
     return row.total ?? 0;
+  }
+
+  /**
+   * Every session created from `since` on, the ones that are gone included, as the cost report
+   * reads them: who started it, the model and effort of its stored launch, and its spend.
+   */
+  costRows(since: number): CostRow[] {
+    return this.db
+      .query(
+        `SELECT id, name, role, kind, json_extract(launch, '$.model') AS model,
+           json_extract(launch, '$.effort') AS effort,
+           CASE WHEN cost_last IS NULL AND cost_base = 0 THEN NULL
+                ELSE cost_base + COALESCE(cost_last, 0) END AS spentUsd,
+           created_at AS createdAt, COALESCE(finished_at, stopped_at) AS endedAt,
+           spawned_by AS spawnedBy
+         FROM agents WHERE created_at >= ? ORDER BY created_at, rowid`,
+      )
+      .all(since) as CostRow[];
   }
 
   /**

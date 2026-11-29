@@ -438,6 +438,19 @@ export function roleProfile(name: string | undefined, ctx: RoleContext): string 
   }
 }
 
+/** A role's own `model` or `effort`, its own or of what it extends; undefined when none says. */
+export function roleSetting(
+  name: string,
+  key: "model" | "effort",
+  ctx: RoleContext,
+): string | undefined {
+  try {
+    return roleChain(name, ctx).findLast((loaded) => loaded.role[key] !== undefined)?.role[key];
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether a role says `lead`, itself or through what it extends. False for one that cannot be read. */
 export function roleLeads(name: string | undefined, ctx: RoleContext): boolean {
   if (name === undefined) return false;

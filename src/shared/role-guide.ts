@@ -1,10 +1,20 @@
-import { findRoleIn, listRoles, type RoleContext, roleLeads, roleProfile } from "./roles.ts";
+import {
+  findRoleIn,
+  listRoles,
+  type RoleContext,
+  roleLeads,
+  roleProfile,
+  roleSetting,
+} from "./roles.ts";
 
 /** One role as a session that hands work over sees it. */
 export interface GuideEntry {
   name: string;
   /** The role's `when_to_use`, or its `description` without one; empty when it has neither. */
   guidance: string;
+  /** The model and effort a session of it runs with, from the role or `[defaults]`, when known. */
+  model?: string;
+  effort?: string;
   /** Why the role cannot be used: its file does not parse. */
   broken?: string;
   /** Why no session of it can be started here: it names a profile the config does not define. */
@@ -25,7 +35,13 @@ export function missingProfile(profile: string): string {
  */
 export function guideEntries(
   ctx: RoleContext,
-  options: { except?: string; profiles?: string[]; leads?: boolean } = {},
+  options: {
+    except?: string;
+    profiles?: string[];
+    leads?: boolean;
+    /** `[defaults]` of the config: what a role that names no model or effort runs with. */
+    defaults?: { model?: string; effort?: string };
+  } = {},
 ): GuideEntry[] {
   const entries: GuideEntry[] = [];
   for (const entry of listRoles(ctx)) {
@@ -38,9 +54,13 @@ export function guideEntries(
       const profile = roleProfile(entry.name, ctx);
       const missing =
         profile !== undefined && options.profiles && !options.profiles.includes(profile);
+      const model = roleSetting(entry.name, "model", ctx) ?? options.defaults?.model;
+      const effort = roleSetting(entry.name, "effort", ctx) ?? options.defaults?.effort;
       entries.push({
         name: entry.name,
         guidance,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         ...(missing ? { unavailable: missingProfile(profile) } : {}),
       });
     } catch (error) {
@@ -54,10 +74,13 @@ function line(entry: GuideEntry): string {
   if (entry.broken)
     return `- ${entry.name}: cannot be used, its file has an error (${entry.broken})`;
   if (entry.unavailable) return `- ${entry.name}: cannot be started here, ${entry.unavailable}`;
-  if (!entry.guidance) return `- ${entry.name}`;
+  // What a session of the role costs is part of choosing it: the model and effort it runs with.
+  const runs = [entry.model, entry.effort].filter(Boolean).join(", ");
+  const name = runs ? `${entry.name} (${runs})` : entry.name;
+  if (!entry.guidance) return `- ${name}`;
   const lines = entry.guidance.split("\n").map((text) => text.trimEnd());
-  if (lines.length === 1) return `- ${entry.name}: ${lines[0]}`;
-  return [`- ${entry.name}:`, ...lines.map((text) => (text ? `  ${text}` : ""))].join("\n");
+  if (lines.length === 1) return `- ${name}: ${lines[0]}`;
+  return [`- ${name}:`, ...lines.map((text) => (text ? `  ${text}` : ""))].join("\n");
 }
 
 /**
@@ -71,7 +94,7 @@ export function roleGuidePrompt(entries: GuideEntry[]): string {
   return [
     "# Roles you can hand work to",
     "",
-    "Start one with spawn_agent (role, task). This list is from the start of your session; list_roles gives the current one.",
+    "Start one with spawn_agent (role, task). After a name is the model and effort its sessions run with. This list is from the start of your session; list_roles gives the current one.",
     "",
     ...usable.map(line),
   ].join("\n");

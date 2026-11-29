@@ -93,6 +93,8 @@ Workflows
 
 Other
   status     Print the workspace state as JSON
+  cost [--by role|model|effort|task] [--since <date>] [--json]
+             What the sessions have spent and how long they ran, the ended ones included
   doctor     Check that bun, tmux and the Claude command(s) are present and new enough,
              and that the configuration is sound (as config check does)
   version    Print the version
@@ -362,6 +364,8 @@ async function main(argv: string[]): Promise<number> {
       return (await import("../ui/main.ts")).runWizard("menu", projectRoot, selfArgv);
     case "init":
       return (await import("./init.ts")).initCommand(projectRoot, rest);
+    case "cost":
+      return (await import("./cost.ts")).costCommand(projectRoot, rest);
     case "status":
       console.log(JSON.stringify(await call(projectRoot, "GET", "/state"), null, 2));
       return 0;

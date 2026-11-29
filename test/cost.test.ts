@@ -1,0 +1,149 @@
+import { describe, expect, test } from "bun:test";
+import { type AgentRow, Store } from "../src/daemon/db.ts";
+import { type CostRow, formatCosts, summarizeCosts } from "../src/shared/cost.ts";
+
+const MINUTE = 60_000;
+
+function row(id: string, values: Partial<CostRow> = {}): CostRow {
+  return {
+    id,
+    name: id,
+    role: "developer",
+    kind: "agent",
+    model: "sonnet",
+    effort: "medium",
+    spentUsd: 1,
+    createdAt: 0,
+    endedAt: MINUTE,
+    spawnedBy: null,
+    ...values,
+  };
+}
+
+const ROWS: CostRow[] = [
+  row("main", { kind: "main", role: null, model: "opus", spentUsd: 3, endedAt: null }),
+  row("lead", { role: "lead", model: "opus", spentUsd: 4, spawnedBy: "main" }),
+  row("a", { spentUsd: 0.5, spawnedBy: "lead", endedAt: 2 * MINUTE }),
+  row("b", { spentUsd: 1.5, spawnedBy: "lead", effort: "high", endedAt: 4 * MINUTE }),
+  row("c", { spentUsd: null, spawnedBy: "main", endedAt: 9 * MINUTE }),
+  row("alone", { role: "runner", model: "haiku", effort: "low", spentUsd: 0 }),
+];
+
+describe("the cost report", () => {
+  test("sums and medians per role, the dearest first, and counts what has no cost", () => {
+    const summary = summarizeCosts(ROWS, "role", 10 * MINUTE);
+    expect(summary.lines.map((line) => line.key)).toEqual(["lead", "main", "developer", "runner"]);
+    expect(summary.lines[2]).toEqual({
+      key: "developer",
+      detail: "sonnet",
+      sessions: 3,
+      unknown: 1,
+      totalUsd: 2,
+      medianUsd: 1,
+      totalMs: 15 * MINUTE,
+      medianMs: 4 * MINUTE,
+    });
+    expect(summary).toMatchObject({ sessions: 6, unknown: 1, totalUsd: 9 });
+  });
+
+  test("a session that still runs has run until now", () => {
+    const main = summarizeCosts(ROWS, "role", 10 * MINUTE).lines[1];
+    expect(main?.totalMs).toBe(10 * MINUTE);
+  });
+
+  test("groups by model and by effort", () => {
+    const by = (grouping: "model" | "effort") =>
+      Object.fromEntries(
+        summarizeCosts(ROWS, grouping, 0).lines.map((line) => [line.key, line.totalUsd]),
+      );
+    expect(by("model")).toEqual({ opus: 7, sonnet: 2, haiku: 0 });
+    expect(by("effort")).toEqual({ medium: 7.5, high: 1.5, low: 0 });
+  });
+
+  test("a task is a session nobody started with everything under it, however deep", () => {
+    const summary = summarizeCosts(ROWS, "task", 0);
+    expect(summary.lines.map((line) => [line.sessions, line.totalUsd])).toEqual([
+      [5, 9],
+      [1, 0],
+    ]);
+    expect(summary.lines[0]?.key.startsWith("main ")).toBe(true);
+  });
+
+  test("a starter outside the rows, or a loop, ends the walk", () => {
+    const rows = [
+      row("x", { spawnedBy: "gone" }),
+      row("y", { spawnedBy: "z" }),
+      row("z", { spawnedBy: "y" }),
+    ];
+    expect(summarizeCosts(rows, "task", 0).sessions).toBe(3);
+  });
+
+  test("prints a table, and says how many sessions have no recorded cost", () => {
+    const text = formatCosts(summarizeCosts(ROWS, "role", 10 * MINUTE));
+    const lines = text.split("\n");
+    expect(lines[0]).toMatch(/^role\s+model\s+sessions\s+cost\s+median\s+time\s+median$/);
+    expect(lines[3]).toMatch(
+      /^developer\s+sonnet\s+3 \(1 no cost\)\s+\$2\.00\s+\$1\.00\s+15\.0m\s+4\.0m$/,
+    );
+    expect(text).toContain("1 of 6 sessions have no recorded cost");
+    expect(formatCosts(summarizeCosts([], "role", 0))).toBe("No sessions in that time.");
+  });
+});
+
+describe("the store's cost rows", () => {
+  const agent = (id: string, createdAt: number, kind: AgentRow["kind"] = "agent"): AgentRow => ({
+    id,
+    kind,
+    name: id,
+    role: kind === "main" ? null : "developer",
+    profile: "default",
+    sessionId: `s-${id}`,
+    paneId: "%1",
+    state: "running",
+    task: null,
+    createdAt,
+    activity: "idle",
+    detail: null,
+    activitySince: createdAt,
+    progress: null,
+  });
+
+  test("reads model and effort from the stored launch, spend, end and starter", () => {
+    const store = new Store(":memory:");
+    store.insertAgent(agent("main", 100, "main"));
+    store.insertAgent(agent("a", 200));
+    store.insertAgent(agent("old", 50));
+    store.setLaunch("a", JSON.stringify({ model: "sonnet", effort: "high" }));
+    store.setSpawner("a", "main", false);
+    store.setSpend("a", { base: 0.25, last: 1 });
+    store.markStopped("a", 900);
+    expect(store.costRows(100)).toEqual([
+      {
+        id: "main",
+        name: "main",
+        role: null,
+        kind: "main",
+        model: null,
+        effort: null,
+        spentUsd: null,
+        createdAt: 100,
+        endedAt: null,
+        spawnedBy: null,
+      },
+      {
+        id: "a",
+        name: "a",
+        role: "developer",
+        kind: "agent",
+        model: "sonnet",
+        effort: "high",
+        spentUsd: 1.25,
+        createdAt: 200,
+        endedAt: 900,
+        spawnedBy: "main",
+      },
+    ]);
+    expect(store.costRows(0)).toHaveLength(3);
+    store.close();
+  });
+});

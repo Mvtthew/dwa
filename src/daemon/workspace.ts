@@ -33,6 +33,7 @@ import {
   DEFAULT_MAX_SUBLEADERS,
   DEFAULT_MAX_WORKERS,
 } from "../shared/constants.ts";
+import type { CostRow } from "../shared/cost.ts";
 import { afterCall, type NudgeState, newTurn, nudgeText } from "../shared/nudge.ts";
 import { expandPath, projectConfigPath, userConfigPath } from "../shared/paths.ts";
 import type {
@@ -534,7 +535,14 @@ export class Workspace {
         sessionId,
         name: "main",
         session,
-        ...this.sessionFiles(id, "main", session, profile, Object.keys(config.profiles)),
+        ...this.sessionFiles(
+          id,
+          "main",
+          session,
+          profile,
+          Object.keys(config.profiles),
+          config.defaults,
+        ),
       });
       const sizes: LayoutSizes = {
         statusWidth: config.layout.status_width ?? DEFAULT_LAYOUT.statusWidth,
@@ -680,7 +688,14 @@ export class Workspace {
         sessionId,
         name,
         session,
-        ...this.sessionFiles(id, name, session, profile, Object.keys(config.profiles)),
+        ...this.sessionFiles(
+          id,
+          name,
+          session,
+          profile,
+          Object.keys(config.profiles),
+          config.defaults,
+        ),
       });
       const paneId = await spawnPoolWindow(this.deps.run, {
         cwd: this.deps.projectRoot,
@@ -1367,6 +1382,11 @@ export class Workspace {
     });
   }
 
+  /** The sessions created from `since` on with what each has spent, for `dwa cost`. */
+  costs(since: number): CostRow[] {
+    return this.deps.store.costRows(since);
+  }
+
   /** What the main session and the agents started since it began have spent; null when unknown. */
   private spentThisSession(mainId: string): number | null {
     const { store } = this.deps;
@@ -1548,11 +1568,13 @@ export class Workspace {
     const launch = agentId
       ? parseJson<ResolvedSession>(this.deps.store.getLaunch(agentId))
       : undefined;
-    const profiles = Object.keys((await this.deps.loadConfig()).profiles);
+    const config = await this.deps.loadConfig();
+    const profiles = Object.keys(config.profiles);
     return roleGuideList(
       guideEntries(this.roleContext(), {
         except: launch?.role,
         profiles,
+        defaults: config.defaults,
         leads: launch?.leader === true,
       }),
     );
@@ -2500,7 +2522,14 @@ export class Workspace {
       resume,
       name: row.name,
       session,
-      ...this.sessionFiles(agentId, row.name, session, profile, Object.keys(config.profiles)),
+      ...this.sessionFiles(
+        agentId,
+        row.name,
+        session,
+        profile,
+        Object.keys(config.profiles),
+        config.defaults,
+      ),
     });
     await respawnPane(this.deps.run, {
       pane: row.paneId,
@@ -2645,6 +2674,8 @@ export class Workspace {
     profile: ResolvedProfile,
     /** The profiles the config defines: a role that needs another one is not offered. */
     profiles: string[],
+    /** `[defaults]`: the model and effort of a role that names none, for the list of roles. */
+    defaults: Capabilities,
   ) {
     const { provider, selfArgv, runDir } = this.deps;
     const self = selfArgv.map(tmuxQuote).join(" ");
@@ -2711,6 +2742,7 @@ export class Workspace {
             guideEntries(this.roleContext(), {
               except: session.role,
               profiles,
+              defaults,
               leads: session.leader === true,
             }),
           )

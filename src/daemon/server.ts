@@ -95,6 +95,10 @@ export function startServer(options: ServerOptions) {
         };
         return json(list);
       }
+      case "GET /costs": {
+        const since = Number(new URL(request.url).searchParams.get("since") ?? 0) || 0;
+        return json({ rows: workspace.costs(since) });
+      }
       case "POST /feed/clear": {
         const scope = (await body<{ scope?: unknown }>(request)).scope ?? "all";
         if (!FEED_CLEAR_SCOPES.includes(scope as FeedClearScope)) {
