@@ -446,6 +446,10 @@ describe("resolveSession", () => {
     // The user's own session of the role is neither.
     expect("lead" in part()).toBe(false);
     expect("noSpawn" in part()).toBe(false);
+    // A step of a workflow run starts nothing, whoever started the run.
+    expect(resolveSession({ config: CONFIG, role: "explore", step: true }, ctx)).toMatchObject({
+      noSpawn: true,
+    });
     // A role that does not say so leads nothing, whoever starts it.
     expect(part("leader", "explore")).toMatchObject({ noSpawn: true });
     expect("lead" in part("leader", "explore")).toBe(false);

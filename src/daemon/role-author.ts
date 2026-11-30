@@ -1,7 +1,7 @@
 // Roles written by an agent: the session that writes one from the user's description, and the
 // one way its text becomes a role file.
 import type { Config } from "../shared/config.ts";
-import { APP_NAME } from "../shared/constants.ts";
+import { APP_NAME, ROLE_AUTHOR_ROLE } from "../shared/constants.ts";
 import type { AgentInfo } from "../shared/protocol.ts";
 import {
   checkRoleText,
@@ -18,7 +18,7 @@ import { USER } from "./messaging.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** The role of the session that writes roles from a description. */
-export const ROLE_AUTHOR_ROLE = "role-author";
+export { ROLE_AUTHOR_ROLE };
 
 /** What saving a role file for an agent did. */
 export interface SavedRole {

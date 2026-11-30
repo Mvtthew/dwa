@@ -4,8 +4,9 @@ description = "The session you work in; leads the agents and keeps track of thei
 
 model = "opus"
 effort = "high"
-# The built-in tools the session has, and no others: the default list plus WebSearch. A tool
-# that is not named here does not exist for the session (and costs it no context).
+# The built-in tools the session has, and no others: the default list. A tool that is not
+# named here does not exist for the session (and costs it no context); what is on the web goes
+# to web-research.
 tools = [
   "Read",
   "Edit",
@@ -16,7 +17,6 @@ tools = [
   "Skill",
   "AskUserQuestion",
   "ExitPlanMode",
-  "WebSearch",
 ]
 
 # Looking at the repository never asks; everything else follows the permission mode.

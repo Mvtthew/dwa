@@ -1,0 +1,7 @@
+Run exactly this Bash command as one call, nothing else, then report its output:
+python3 - <<'EOF'
+from pathlib import Path
+p = Path("/private/tmp/claude-502/-Users-mat-Github-dwa/6b8c76f1-4c3d-413a-8319-1a9b0ba37da7/scratchpad/s16-project/conf.ini")
+p.write_text(p.read_text().replace("version=1", "version=2"))
+print(p.read_text())
+EOF

@@ -95,7 +95,8 @@ describe("init", () => {
     expect(session("developer")).toMatchObject({
       model: "opus",
       effort: "medium",
-      permissionMode: "acceptEdits",
+      permissionMode: "auto",
+      allow: [],
       deny: ["Bash(git push *)"],
       memory: false,
     });

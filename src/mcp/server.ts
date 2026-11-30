@@ -87,6 +87,8 @@ export interface McpOptions {
   noSpawn?: boolean;
   /** The workflow engine started it as a step of a run: it has the tools that end a step. */
   step?: boolean;
+  /** The session the user started to write a role: the only one that saves a role file. */
+  roleAuthor?: boolean;
 }
 
 /** Where a report of a gap stands, as the daemon answers a reporter that waits. */
@@ -672,9 +674,9 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
       }),
   );
 
-  // The tools of workflows and of the two authors are for a session that can start work.
-  // One another session started for a job starts no workflow (the daemon refuses it), so
-  // it is not sent their definitions with every request either.
+  // The tools of workflows are for a session that can start work. One another session started
+  // for a job, and a step of a run, start no workflow (the daemon refuses it), so they are not
+  // sent the definitions with every request either.
   if (!options.noSpawn) {
     server.registerTool(
       "list_workflows",
@@ -738,6 +740,31 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
     );
 
     server.registerTool(
+      "run_workflow",
+      {
+        description:
+          "Start a run of a workflow. Returns at once; when the run ends you get a message with its outcome. Do not wait or poll for it.",
+        inputSchema: {
+          name: z.string(),
+          input: z.string().optional().describe("What the run is about; steps receive it."),
+        },
+      },
+      ({ name, input }) =>
+        tool(async () => {
+          const run = await api<WorkflowRunInfo>("POST", "/workflows/run", {
+            from: agentId,
+            name,
+            input,
+          });
+          return `Started. You will get a message when it ends.\n${describeRun(run)}`;
+        }),
+    );
+  }
+
+  // Only the session started to write a role saves one (the daemon refuses any other), so only
+  // that session is sent the definition.
+  if (options.roleAuthor) {
+    server.registerTool(
       "save_role",
       {
         description:
@@ -762,27 +789,6 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
             created: boolean;
           }>("POST", "/roles/save", { from: agentId, name, definition, personal });
           return `${saved.created ? "Created" : "Saved"} role "${saved.name}" (v${saved.version}) at ${saved.path}`;
-        }),
-    );
-
-    server.registerTool(
-      "run_workflow",
-      {
-        description:
-          "Start a run of a workflow. Returns at once; when the run ends you get a message with its outcome. Do not wait or poll for it.",
-        inputSchema: {
-          name: z.string(),
-          input: z.string().optional().describe("What the run is about; steps receive it."),
-        },
-      },
-      ({ name, input }) =>
-        tool(async () => {
-          const run = await api<WorkflowRunInfo>("POST", "/workflows/run", {
-            from: agentId,
-            name,
-            input,
-          });
-          return `Started. You will get a message when it ends.\n${describeRun(run)}`;
         }),
     );
   }
@@ -925,6 +931,7 @@ export async function runMcp(env: Env = process.env): Promise<void> {
     lead: env.DWA_LEAD === "1",
     noSpawn: env.DWA_NO_SPAWN === "1",
     step: env.DWA_STEP === "1",
+    roleAuthor: env.DWA_ROLE_AUTHOR === "1",
   });
   reportReady(server, agentId, api);
   await server.connect(new StdioServerTransport());

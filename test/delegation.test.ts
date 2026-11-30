@@ -237,13 +237,21 @@ describe("who may start agents", () => {
     const step = (await agents()).find((agent) => agent.name === "only");
     expect(launchOf(step?.id ?? "")).toMatchObject({ noSpawn: true });
     expect(JSON.parse(store.getLaunch(step?.id ?? "") ?? "{}").tools).not.toContain("Bash");
-    await expect(handOver("third", step?.id ?? "")).rejects.toThrow(/Only the main session/);
-    // The steps of a run the main session or the user starts are as they were.
+    await expect(handOver("third", step?.id ?? "")).rejects.toThrow(
+      /A step of a workflow starts no agents/,
+    );
+    // A step of a run the main session or the user starts hands nothing on either.
     await workflows.cancel((await workspace.state()).workflows[0]?.id ?? 0, MAIN);
     await agents();
     await workflows.start("one", "", MAIN);
-    const free = (await agents()).find((agent) => agent.name === "only");
-    expect(launchOf(free?.id ?? "").noSpawn).toBeUndefined();
+    const own = (await agents()).find((agent) => agent.name === "only");
+    expect(launchOf(own?.id ?? "")).toMatchObject({ noSpawn: true });
+    await expect(handOver("fourth", own?.id ?? "")).rejects.toThrow(
+      /A step of a workflow starts no agents/,
+    );
+    await expect(workflows.start("one", "", own?.id ?? "")).rejects.toThrow(
+      /A step of a workflow starts no workflow/,
+    );
   });
 
   test("what a session is does not change when its role's file does", async () => {

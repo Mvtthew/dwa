@@ -32,6 +32,7 @@ import {
   DEFAULT_KEY_PREFIX,
   DEFAULT_MAX_SUBLEADERS,
   DEFAULT_MAX_WORKERS,
+  ROLE_AUTHOR_ROLE,
 } from "../shared/constants.ts";
 import type { CostRow } from "../shared/cost.ts";
 import { afterCall, type NudgeState, newTurn, nudgeText } from "../shared/nudge.ts";
@@ -781,6 +782,11 @@ export class Workspace {
     const standing = this.standing(from.id);
     const leader = standing === "leader";
     const lead = standing === "lead";
+    if (this.isStep(from.id)) {
+      throw new WorkspaceError(
+        "A step of a workflow starts no agents. Do the step yourself; if it needs more than that, end it with fail_step and say what it needs.",
+      );
+    }
     if (standing === "worker") {
       const by = this.deps.store.handover(from.id)?.spawnedBy;
       const whom = by ? `"${this.messaging.nameOf(by)}"` : "the session that started you";
@@ -828,13 +834,23 @@ export class Workspace {
    * leads, one that leads a part, one that another session started and that leads nothing, or
    * any other (the user's own agents, those of the config, workflow steps).
    */
+  /** Whether the workflow engine started the session as a step of a run. */
+  isStep(agentId: string): boolean {
+    return parseJson<StoredRequest>(this.deps.store.getRequest(agentId))?.step === true;
+  }
+
   standing(agentId: string): Standing {
     const { store } = this.deps;
     const launch = parseJson<ResolvedSession>(store.getLaunch(agentId));
     if (launch?.leader) return "leader";
     if (launch?.lead) return "lead";
     const stored = parseJson<StoredRequest>(store.getRequest(agentId));
-    return stored?.spawner !== undefined || store.handover(agentId) !== null ? "worker" : "other";
+    // A step of a workflow run does its step and starts nothing, whoever started the run.
+    return stored?.spawner !== undefined ||
+      stored?.step === true ||
+      store.handover(agentId) !== null
+      ? "worker"
+      : "other";
   }
 
   /**
@@ -2016,6 +2032,7 @@ export class Workspace {
       spawner: stored.spawner,
       inherited: stored.inherited,
       lead: stored.lead,
+      step: stored.step,
       roleRun: stored.role ? this.roleRun()[stored.role] : undefined,
       agent,
     };
@@ -2778,6 +2795,7 @@ export class Workspace {
               ...(session.noSpawn ? { DWA_NO_SPAWN: "1" } : {}),
               ...(step ? { DWA_STEP: "1" } : {}),
               ...(session.role === SELFHEAL_ROLE ? { DWA_SELFHEAL: "1" } : {}),
+              ...(session.role === ROLE_AUTHOR_ROLE ? { DWA_ROLE_AUTHOR: "1" } : {}),
               ...(NO_REPORT_ROLES.includes(session.role ?? "") ? { DWA_NO_REPORT: "1" } : {}),
             },
           },

@@ -400,6 +400,11 @@ export interface SessionRequest {
    */
   inherited?: Capabilities;
   /**
+   * The workflow engine started the session as a step of a run: it does the step itself and
+   * starts nothing, whoever started the run. Only the daemon sets it, from the engine's call.
+   */
+  step?: boolean;
+  /**
    * Whether the session leads a part, as it was decided when it was started. Set by the
    * daemon for a session that runs: what it is to the sessions around it does not change with
    * a later edit of its role's file. Without it the role's `lead` decides.
@@ -781,7 +786,9 @@ export function resolveSession(request: SessionRequest, ctx: RoleContext): Resol
     ...(roleList ? { roleList: true as const } : {}),
     ...(request.main && request.config.main.leader !== false ? { leader: true as const } : {}),
     ...(lead ? { lead: true as const } : {}),
-    ...(spawned && !lead ? { noSpawn: true as const } : {}),
+    ...((spawned && !lead) || (request.step === true && !request.main)
+      ? { noSpawn: true as const }
+      : {}),
   };
 }
 

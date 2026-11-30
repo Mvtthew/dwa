@@ -49,13 +49,21 @@ describe("setKeys", () => {
   });
 
   test("removes and appends items of a multi-line list, keeping the comments inside it", () => {
-    const before = example("developer");
+    const before = [
+      'tools = ["Read", "Bash"]',
+      "allow = [",
+      '  "Bash",',
+      "  # To be asked about the rest, put rules for single commands in its place, for example:",
+      '  # "Bash(npm test *)",',
+      "]",
+      'deny = ["Bash(git push *)"]',
+      "",
+    ].join("\n");
     const wanted = ["Bash(bun test *)"];
     const after = setKeys(before, null, { allow: wanted });
     expect(parse(after).allow).toEqual(wanted);
-    // The removed line is `  "Bash",`, which the `tools` list still has, so only the added one shows.
     expect(changed(before, after)).toEqual({
-      gone: [],
+      gone: ['  "Bash",'],
       added: ['  "Bash(bun test *)",'],
     });
     // The new item takes the place of the real one, before the commented example.

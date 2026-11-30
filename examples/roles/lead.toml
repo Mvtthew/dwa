@@ -15,7 +15,8 @@ lead = true
 
 model = "opus"
 effort = "medium"
-# The same built-in tools as the main session.
+# The built-in tools the session has, and no others. It asks through the dwa `ask` tool and
+# hands what is on the web to web-research.
 tools = [
   "Read",
   "Edit",
@@ -24,9 +25,6 @@ tools = [
   "Glob",
   "Grep",
   "Skill",
-  "AskUserQuestion",
-  "ExitPlanMode",
-  "WebSearch",
 ]
 
 # Looking at the repository never asks; everything else follows the permission mode.

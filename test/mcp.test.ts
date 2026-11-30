@@ -62,7 +62,7 @@ beforeEach(async () => {
     return handler((body ?? {}) as Record<string, unknown>) as T;
   };
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createMcpServer("agent-1", api, { step: true }).connect(serverSide);
+  await createMcpServer("agent-1", api, { step: true, roleAuthor: true }).connect(serverSide);
   client = new Client({ name: "test", version: "0" });
   await client.connect(clientSide);
 });
@@ -398,6 +398,16 @@ test("a step of a run has the tools that end it and read the run, whoever starte
   expect(names).not.toContain("save_role");
 });
 
+test("only the session started to write a role is offered save_role", async () => {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer("main", api, { leader: true }).connect(serverSide);
+  const main = new Client({ name: "test", version: "0" });
+  await main.connect(clientSide);
+  const names = (await main.listTools()).tools.map((tool) => tool.name);
+  expect(names).toContain("save_workflow");
+  expect(names).not.toContain("save_role");
+});
+
 test("a session that is no step is not sent the tools that end one", async () => {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await createMcpServer("plain", api).connect(serverSide);
@@ -422,11 +432,12 @@ describe("the tools of a session that leads", () => {
       "cancel_workflow",
       "restart_agent",
     ]);
-    // The other session here is a step of a run; a leader is none and ends none.
+    // The other session here is a step of a run that also writes a role; a leader is neither.
     expect(others.filter((name) => !names.includes(name)).sort()).toEqual([
       "complete_step",
       "fail_step",
       "request_changes",
+      "save_role",
     ]);
   });
 

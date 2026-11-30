@@ -9,7 +9,8 @@ Not for a code change that is already scoped (developer), for questions about th
 
 model = "sonnet"
 effort = "medium"
-# The built-in tools the session has, and no others: the default list plus the two web tools.
+# The built-in tools the session has, and no others: files, the shell, skills and the two web
+# tools. It asks through the dwa `ask` tool.
 tools = [
   "Read",
   "Edit",
@@ -18,8 +19,6 @@ tools = [
   "Glob",
   "Grep",
   "Skill",
-  "AskUserQuestion",
-  "ExitPlanMode",
   "WebSearch",
   "WebFetch",
 ]

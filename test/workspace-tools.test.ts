@@ -342,7 +342,7 @@ describe("save for one session", () => {
     expect(readFileSync(flag(main, "--mcp-config") as string, "utf8")).toContain('"github"');
     // A live change does not ask.
     expect(
-      (await workspace.saveTools({ target: "main", changes: [block("WebSearch")], scope: "agent" }))
+      (await workspace.saveTools({ target: "main", changes: [block("Glob")], scope: "agent" }))
         .applied,
     ).toBe("live");
   });

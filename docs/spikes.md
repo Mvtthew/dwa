@@ -167,7 +167,7 @@ Asked of a session with no tool restrictions (Fable 5.2 and Haiku 5.5 gave the s
 - Loaded at start: `Agent`, `Artifact`, `AskUserQuestion`, `Bash`, `Edit`, `ListAgents`, `Read`, `ReportFindings`, `ScheduleWakeup`, `Skill`, `ToolSearch`, `Workflow`, `Write`
 - Deferred (loaded through `ToolSearch`): `ArtifactComments`, `ArtifactData`, `CronCreate`, `CronDelete`, `CronList`, `DesignSync`, `EndConversation`, `EnterPlanMode`, `EnterWorktree`, `ExitPlanMode`, `ExitWorktree`, `McpTaskCheck`, `Monitor`, `NotebookEdit`, `PushNotification`, `RemoteTrigger`, `SendMessage`, `SendToProject`, `SendToProjectContext`, `TaskStop`, `WebSearch`
 - Only when named in `--tools`: `Glob`, `Grep`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`. `Glob` and `Grep` also appear by themselves when `Bash` is denied.
-- Names that gave nothing in `--tools`: `WebFetch`, `TodoWrite`, `LS`, `MultiEdit`, `BashOutput`, `KillShell`, `TaskOutput`, `LSP`. `Task` gives `Agent`. An unknown name is ignored without an error.
+- Names that gave nothing in `--tools`: `TodoWrite`, `LS`, `MultiEdit`, `BashOutput`, `KillShell`, `TaskOutput`, `LSP`. `Task` gives `Agent`. An unknown name is ignored without an error. `WebFetch` was on this list by mistake: it works when named (S17).
 - With `--tools` nothing is deferred and there is no `ToolSearch` unless it is named. Denying `Bash` also removes `Monitor`.
 - The built-in `easel` plugin adds `mcp__easel__chart` in every session.
 
@@ -373,7 +373,7 @@ Run on 2026-11-27 with Claude Code 2.1.332, three real interactive sessions (`~/
 
 `PermissionDenied` fired in none of the cases. A refused call is known to a hook only by what is missing: a `PreToolUse` whose `tool_use_id` gets no `PostToolUse` or `PostToolUseFailure`. `date` needs no allow rule in `dontAsk`: the Claude command runs what it takes for a read-only command without one.
 
-Not tried: `auto` mode (where `PermissionDenied` may be what the classifier's refusal fires), MCP tools, a call the user interrupts while it runs (it would look the same as a refusal: no result).
+Not tried: MCP tools, a call the user interrupts while it runs (it would look the same as a refusal: no result). `auto` mode is S16.
 
 What dwa does with it: the daemon keeps the `PreToolUse` calls of a turn by `tool_use_id`, drops one when its result comes, and records what is left as a refusal ("did not run") when the turn ends or the next prompt comes (`Workspace.hook`). A call `dwa hook` refused itself is recorded from the `refused` field of the hook's own request instead. `PermissionDenied` is still listened to and recorded when it comes.
 
@@ -382,7 +382,7 @@ What dwa does with it: the daemon keeps the `PreToolUse` calls of a turn by `too
 Two questions the code is written to be right about either way, which a spike should settle:
 
 - **S15. Does the Claude command's `cost.total_cost_usd` go on or start again** after a restart with `--resume`, after a start under a new session id, and after `/clear`? `costAfter` keeps what was counted when the reported total drops, so the sums are right in both cases. The answer decides only whether the status pane's "own" figure should be the raw total, as it is now, or the stored one.
-- **S16. Does the reminder of S11 reach a session that leads a part?** S11 was run on a main session. A subleader's first prompt is pasted (S8) and it may run in another permission mode; the reminder comes back the same way (`additionalContext` on `PostToolUse`), but it has not been watched in such a session.
+- **S18. Does the reminder of S11 reach a session that leads a part?** S11 was run on a main session. A subleader's first prompt is pasted (S8) and it may run in another permission mode; the reminder comes back the same way (`additionalContext` on `PostToolUse`), but it has not been watched in such a session.
 
 ## S15. Tools that reach a session past its tool list
 
@@ -400,3 +400,40 @@ Run on 2026-11-30 with Claude Code 2.1.332: four real sessions (`~/claude_me`) i
 - A worker another session started had 23 tools and 17.7k tokens in its first request; a leader 33 tools and 22.2k.
 
 What dwa does with it: `OFF_BUILTIN_PLUGINS` (`src/shared/capabilities.ts`) is switched off in every session's generated settings, next to the role's own `off_plugins`. Still open: whether a deny rule removes `EndConversation` on a sonnet session (`dwa agent spawn x --role general --deny-tools EndConversation --task ...`, then `shapes.py` on its transcript).
+
+## S16. A session in `auto` mode
+
+Run on 2026-11-30 with Claude Code 2.1.332: eight real interactive sessions (`~/claude_me`, Haiku; Sonnet and Opus for the start only) in a private tmux server (`tmux -L dwa-spike16`), in a scratch project with the S5 isolation flags, `--tools Read,Edit,Write,Bash,Glob,Grep,Skill`, `allow: ["Bash"]` and `deny: ["Bash(git push *)"]`, the `developer` role's values. Scripts are in `spikes/s16/`; `hook.ts` records every hook call. The question came from sessions of that role in `acceptEdits`: the Claude command's permission dialog offers "Yes, and switch to auto mode", and the dialog still came for some shell commands.
+
+- **`--permission-mode auto` starts directly** on Haiku, Sonnet and Opus with user settings skipped: no confirmation, no notice. The status area says "auto mode on" and the hook input carries `"permission_mode": "auto"`.
+- **No dialog came in any `auto` session**: no `PermissionRequest` and no `Notification` of type `permission_prompt`. What ran without one: a `cd <dir> && ...; git -C <dir> status` chain, a redirect to a file outside the project, a `python3 - <<'EOF'` script that rewrote a file, a `for` loop over a variable, `Edit` and `Write` in the project and `Write` outside it.
+- **In `acceptEdits` the same chain and script ask when no rule allows them**: "This command changes directory before running a version-control command..." and "This command requires approval", each with the "switch to auto mode" choice. With `allow: ["Bash"]` those two ran without asking; the dialogs real sessions of the role met under that rule were not reproduced.
+- **A rule that allows every shell command is switched off in `auto`, and nothing says so.** The Allow tab of `/permissions` reads "Rules off in auto mode aren't listed" and has no `Bash`; of `Bash`, `Bash(python3 *)`, `Bash(git status *)`, `Read` and `Edit` only the last three were listed. The sessions with `allow: []` behaved the same as those with `allow: ["Bash"]`.
+- **A deny rule holds.** `git push origin main`: `PreToolUse`, `Stop`, and "Permission to use Bash with command git push origin main has been denied.", as in `dontAsk` (S14).
+- **A refusal by the classifier fires `PermissionDenied`**, with the call's `tool_use_id` and a `reason` ("[Destructive or Unwanted Actions]"): `PreToolUse`, `PermissionDenied`, `Stop`, and no result event. The model is told the classifier denied the call, that it may reach the goal another way but must not work around the denial, and to finish what it can and then stop and explain. One refusal was seen (`git checkout -- <file>` after "Tidy it up."); the same prompt ran in three other sessions, so it is not the same every time.
+- **The classifier follows what was asked for in the prompt.** A command typed out as the request ran, `curl ... | bash` and a POST of a file to another host included. It is not a sandbox, and what a task names is what an agent may do.
+- **A decision costs time**: 2 to 6 s between `PreToolUse` and the result for a command that is not plainly read-only, under a second otherwise.
+
+Not tried: a refusal on Sonnet or Opus, the deny rule against other spellings of a push (`git -C <dir> push`, `sh -c`), a narrow allow rule against the classifier, MCP tools and `Skill` in this mode, and what follows many refusals in a row.
+
+What dwa does with it: the built-in `developer` role runs in `auto` with no `allow` list and keeps its deny rule. A classifier's refusal reaches the daemon as `PermissionDenied`, which it records (S14).
+
+## S17. `WebFetch` in a tool list
+
+Run on 2026-11-30 with Claude Code 2.1.332: five real interactive sessions (`~/claude_me --model haiku`) in a private tmux server (`tmux -L dwa-spike17`), in a scratch project with the S5 isolation flags and `--permission-mode dontAsk`. Scripts are in `spikes/s17/`. S6 had `WebFetch` among the names that give nothing in `--tools`, while the `general` and `web-research` roles list it.
+
+| Session                                                             | Has `WebFetch`?                                                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `--tools WebSearch,WebFetch,Read,Grep,Glob`, both web tools allowed | Yes. `https://example.com` was fetched: `PreToolUse`, `PostToolUse` (200, 577 bytes).                                     |
+| `--tools WebFetch`                                                  | Yes, the same.                                                                                                            |
+| `--tools WebFetch,WebSearch`, nothing allowed                       | The tool is there and the call is refused, as any call without a rule in `dontAsk` (S14).                                 |
+| No `--tools`                                                        | No, and `ToolSearch` does not find it. The `Agent` tool has a `web-fetch` subagent type in its place, which has the tool. |
+| No `--tools`, `--disallowedTools Agent,Workflow`                    | Yes, deferred: `ToolSearch` finds it and it runs.                                                                         |
+
+- **`WebFetch` works when a tool list names it.** The command swaps it for its `web-fetch` subagent only in a session that has `Agent` and no list, which is what S6 asked.
+- **It takes a `url` and a `prompt` and answers the prompt**; the page's own text does not come back.
+- **A `WebSearch` result is titles, links and one short summary** (19 items and 1,565 characters here, about 4 KB), no page text. Reading a page needs `WebFetch`.
+
+Not tried: a site that refuses automated fetches, a redirect, binary content, a rule for one domain (`WebFetch(domain:...)`), a model other than Haiku.
+
+What dwa does with it: nothing changes for the roles, which were right; `WebFetch` is now in the list the tools dialog offers (`BUILTIN_TOOLS`).

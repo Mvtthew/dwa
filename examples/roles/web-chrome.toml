@@ -18,8 +18,9 @@ profile = "chrome"
 model = "opus"
 effort = "medium"
 # The browser tools come with --chrome and are not named here. They are about 10k tokens of
-# definitions in every request; add "ToolSearch" to this list to have them loaded on demand.
-tools = ["Read", "Grep", "Glob", "Bash"]
+# definitions; with "ToolSearch" in the list they are loaded when first needed instead of being
+# sent with every request.
+tools = ["Read", "Grep", "Glob", "Bash", "ToolSearch"]
 
 # Never stops at a permission prompt. Of the shell only what is listed runs; add the command
 # that starts your app (for example "Bash(npm run dev)") to let it start a local server.

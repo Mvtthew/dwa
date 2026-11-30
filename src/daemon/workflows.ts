@@ -211,6 +211,11 @@ export class Workflows {
       throw new WorkspaceError("The workspace is not running. Start it with `dwa up`.");
     }
     // A run starts agents, which a session that was started and leads nothing does not do.
+    if (byId !== USER && this.deps.workspace.isStep(byId)) {
+      throw new WorkspaceError(
+        "A step of a workflow starts no workflow. Do the step yourself; if it needs more than that, end it with fail_step and say what it needs.",
+      );
+    }
     if (byId !== USER && this.deps.workspace.standing(byId) === "worker") {
       throw new WorkspaceError(
         "Only the main session and a session that leads a part start a workflow. Do the task yourself, and say what it needs to the session that started you.",

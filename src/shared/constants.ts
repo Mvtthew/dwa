@@ -37,5 +37,8 @@ export const DEFAULT_MAX_WORKERS = 4;
 /** Most agent tiles shown at once in the agents pane; the list scrolls beyond this. */
 export const MAX_VISIBLE_AGENTS = 12;
 
+/** The built-in role of the session that writes a role file ("Describe it to an agent"). */
+export const ROLE_AUTHOR_ROLE = "role-author";
+
 /** Default key pressed before a dwa shortcut (tmux notation, Ctrl+Q). Set `keys.prefix` to change it. */
 export const DEFAULT_KEY_PREFIX = "C-q";
