@@ -18,8 +18,8 @@ import { Workspace } from "../src/daemon/workspace.ts";
 import { claudeProvider } from "../src/providers/claude/launch.ts";
 import { loadConfig } from "../src/shared/config.ts";
 import { readHistory } from "../src/shared/history.ts";
-import type { AgentInfo } from "../src/shared/protocol.ts";
-import { roleHistory, saveMain } from "../src/shared/role-edit.ts";
+import type { AgentInfo, LogoInfo } from "../src/shared/protocol.ts";
+import { roleHistory, saveLayout, saveMain } from "../src/shared/role-edit.ts";
 import { FakeTmux } from "./fake-tmux.ts";
 
 let dir: string;
@@ -642,6 +642,68 @@ describe("the leader mode switch", () => {
     saveMain({ cost_limits: [3] }, "test", "project", { projectRoot: dir, env });
     expect(await workspace.costLimitsInfo()).toEqual({ limits: [3], project: true });
     await expect(workspace.setCostLimits({ limits: [4] })).rejects.toThrow("[main] cost_limits");
+  });
+
+  test("when the logo moves is written to the personal config, and the built-in settings take the keys away", async () => {
+    await workspace.up();
+    const defaults: LogoInfo = { animate: true, rates: [0.1, 0.5, 1.5], project: false };
+    expect(await workspace.logoInfo()).toEqual(defaults);
+    // The state carries the settings with the costs, once something is known of them.
+    const main = (await workspace.state()).main as AgentInfo;
+    workspace.statusline({ agentId: main.id, data: { cost: { total_cost_usd: 1 } } });
+    await Bun.sleep(0);
+    expect((await workspace.state()).logo).toEqual({ animate: true, rates: [0.1, 0.5, 1.5] });
+    // What is the built-in setting already is not written.
+    expect(await workspace.setLogo({})).toEqual(defaults);
+    expect(await workspace.setLogo({ animate: true, rates: [0.1, 0.5, 1.5] })).toEqual(defaults);
+    expect(existsSync(personal()) ? readFileSync(personal(), "utf8") : "").not.toContain("logo");
+
+    // Three rates, each higher than the one before.
+    for (const rates of [
+      [0.5, 0.1, 1.5],
+      [0.1, 0.5],
+      [0.1, 0.5, 0.5],
+      [0, 0.5, 1],
+      [1, 2, 1001],
+    ]) {
+      await expect(workspace.setLogo({ rates: rates as [number, number, number] })).rejects.toThrow(
+        "three rates in dollars a minute",
+      );
+    }
+    await expect(workspace.setLogo({ animate: "no" as never })).rejects.toThrow(
+      "whether the logo moves",
+    );
+    expect(existsSync(personal()) ? readFileSync(personal(), "utf8") : "").not.toContain("logo");
+
+    expect(await workspace.setLogo({ animate: false })).toEqual({ ...defaults, animate: false });
+    expect(readFileSync(personal(), "utf8")).toBe("[layout]\nlogo_animation = false\n");
+    // One of the two alone keeps the other as it is.
+    expect(await workspace.setLogo({ rates: [0.2, 1, 3] })).toEqual({
+      animate: false,
+      rates: [0.2, 1, 3],
+      project: false,
+    });
+    expect(readFileSync(personal(), "utf8")).toBe(
+      "[layout]\nlogo_animation = false\nlogo_rates = [0.2, 1, 3]\n",
+    );
+    expect((await workspace.state()).logo).toEqual({ animate: false, rates: [0.2, 1, 3] });
+    // No session is started again for it.
+    expect(respawns()).toBe(0);
+
+    // Back at the built-in settings the keys go, one by one.
+    expect(await workspace.setLogo({ animate: true })).toMatchObject({ animate: true });
+    expect(readFileSync(personal(), "utf8")).toBe("[layout]\nlogo_rates = [0.2, 1, 3]\n");
+    expect(await workspace.setLogo({ rates: [0.1, 0.5, 1.5] })).toEqual(defaults);
+    expect(readFileSync(personal(), "utf8")).not.toContain("logo");
+
+    // What the project's file sets is changed there.
+    saveLayout({ logo_animation: false }, "test", "project", { projectRoot: dir, env });
+    expect(await workspace.logoInfo()).toEqual({ ...defaults, animate: false, project: true });
+    await expect(workspace.setLogo({ animate: true })).rejects.toThrow(
+      "[layout] logo_animation, logo_rates",
+    );
+    await expect(workspace.setLogo({ rates: [0.2, 1, 3] })).rejects.toThrow("Change them there");
+    expect(readFileSync(personal(), "utf8")).not.toContain("logo");
   });
 
   test("is refused when the project's config decides", async () => {

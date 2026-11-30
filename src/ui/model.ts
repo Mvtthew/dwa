@@ -140,22 +140,13 @@ export function agentNote(agent: AgentInfo): string | null {
 }
 
 /** What a row of the agents pane stands for. */
-export type TreeRowKind =
-  | "main"
-  | "lead"
-  | "agent"
-  | "finished"
-  | "workflow"
-  /** The title of the history, which clears it, and an agent that has ended. */
-  | "history-head"
-  | "history";
+export type TreeRowKind = "main" | "lead" | "agent" | "finished" | "workflow";
 
 /**
  * One row of the agents pane, which shows who works for whom as a tree: the main session, a
  * session that leads a part, any other agent, an agent that has finished for a part, or a
- * workflow run. A part and a run take two lines, the rest one. Under the tree comes the history:
- * a title after an empty line, then the agents that have ended, the newest first, each with what
- * it cost.
+ * workflow run. A part and a run take two lines, the rest one. The agents that have ended are in
+ * the pane under this one (`historyEntries`).
  */
 export interface TreeRow {
   /** Stays the same while the thing it stands for is there: the cursor follows it. */
@@ -186,8 +177,6 @@ export interface TreeRow {
   contextPercent?: number | null;
   /** Of a part: how many of its agents have reported, and what it has cost. */
   part?: { done: number; total: number; cost: string | null };
-  /** Of an agent in the history: what it spent in all; null when it never said. */
-  cost?: string | null;
   /** How many of its built-in tools the session has called, and how many it has. */
   tools?: { used: number; total: number };
   /** The question it waits for the user to answer. */
@@ -326,48 +315,54 @@ export function tree(state: WorkspaceState): TreeRow[] {
   }
   walk(built.top, 0, []);
 
-  const history = state.history ?? [];
-  if (history.length > 0) {
-    const plain = {
-      depth: 0,
-      rails: [],
-      last: true,
-      parent: false,
-      role: null,
-      open: false,
-      workers: [],
-      capabilities: [],
-      notices: [],
-    };
-    rows.push({
-      ...plain,
-      key: HISTORY_ROW,
-      kind: "history-head",
-      // After the tree comes an empty line; with no tree above it the title stands alone.
-      height: rows.length > 0 ? 2 : 1,
-      name: `HISTORY ${history.length}`,
-      style: STOPPED,
-      detail: null,
-    });
-    for (const agent of history) {
-      rows.push({
-        ...plain,
-        key: `gone:${agent.id}`,
-        kind: "history",
-        height: 1,
-        name: agent.name,
-        role: agent.role && agent.role !== agent.name ? agent.role : null,
-        style: agent.result === null ? STOPPED : REPORTED,
-        detail: agent.result,
-        cost: spent(agent.costUsd),
-      });
-    }
-  }
   return rows;
 }
 
-/** The key of the row that is the history's title. */
-export const HISTORY_ROW = "history";
+/** An agent that has ended, as the history pane lists it. */
+export interface HistoryEntry {
+  id: string;
+  name: string;
+  /** Role, when it differs from the name. */
+  role: string | null;
+  /** Whether it reported before it ended. */
+  style: ActivityStyle;
+  /** The first line of what it reported; null when it was stopped without a result. */
+  detail: string | null;
+  /** What it spent in all; null when it never said. */
+  cost: string | null;
+}
+
+/** The agents that have ended, the newest first. */
+export function historyEntries(state: WorkspaceState): HistoryEntry[] {
+  return (state.history ?? []).map((agent) => ({
+    id: agent.id,
+    name: agent.name,
+    role: agent.role && agent.role !== agent.name ? agent.role : null,
+    style: agent.result === null ? STOPPED : REPORTED,
+    detail: agent.result,
+    cost: spent(agent.costUsd),
+  }));
+}
+
+/** One line of the history: the name at the left, then the role, and what it cost at the right. */
+export function historyLine(entry: HistoryEntry, width: number): Seg[] {
+  const cost = entry.cost ?? "";
+  const left = Math.max(0, width - (cost ? cost.length + 1 : 0));
+  const head = fit(`${entry.style.glyph} ${entry.name}`, left);
+  const role =
+    entry.role && left - head.length >= 2 + Math.min(entry.role.length, 3)
+      ? `  ${fit(entry.role, left - head.length - 2)}`
+      : "";
+  return [
+    { text: head + role, dim: true },
+    ...(cost
+      ? [
+          { text: " ".repeat(Math.max(1, width - head.length - role.length - cost.length)) },
+          { text: cost, dim: true },
+        ]
+      : []),
+  ];
+}
 
 /** The key of the main session's row. */
 export const MAIN_ROW = "main";
@@ -423,39 +418,6 @@ export function treeLines(row: TreeRow, width: number): Seg[][] {
       line.push({ text: `  ${context}`, tone: contextTone(row.contextPercent ?? 0) });
     }
     return [line];
-  }
-
-  if (row.kind === "history-head") {
-    const clear = "clear";
-    const title: Seg[] = [
-      { text: fit(row.name, Math.max(0, width - clear.length - 1)), bold: true },
-      ...(width >= row.name.length + clear.length + 2
-        ? [{ text: " ".repeat(width - row.name.length - clear.length) }, { text: clear, dim: true }]
-        : []),
-    ];
-    return row.height === 2 ? [[], title] : [title];
-  }
-
-  if (row.kind === "history") {
-    // The name at the left, what it cost at the right; its report is under the list when chosen.
-    const cost = row.cost ?? "";
-    const left = Math.max(0, width - (cost ? cost.length + 1 : 0));
-    const head = fit(`${row.style.glyph} ${row.name}`, left);
-    const role =
-      row.role && left - head.length >= 2 + Math.min(row.role.length, 3)
-        ? `  ${fit(row.role, left - head.length - 2)}`
-        : "";
-    return [
-      [
-        { text: head + role, dim: true },
-        ...(cost
-          ? [
-              { text: " ".repeat(Math.max(1, width - head.length - role.length - cost.length)) },
-              { text: cost, dim: true },
-            ]
-          : []),
-      ],
-    ];
   }
 
   if (row.kind === "finished") {
@@ -751,7 +713,7 @@ export interface StatusModel {
   inbox: { from: string; age: string }[];
   /** The workflow runs in progress, newest first, with their steps. */
   workflows: WorkflowLine[];
-  /** The runs that have ended, newest first; the last one with its steps. */
+  /** The runs that have ended, newest first, each without its steps unless `expanded` names it. */
   history: WorkflowLine[];
 }
 

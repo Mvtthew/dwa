@@ -192,6 +192,22 @@ export interface CostLimitsInfo {
   project: boolean;
 }
 
+/** When the logo moves: whether at all, and the rates at which its effects begin. */
+export interface LogoSettings {
+  /** False: the logo is always still. */
+  animate: boolean;
+  /** Dollars a minute, lowest first: where the sweep, the hot sweep and the blaze begin. */
+  rates: [number, number, number];
+}
+
+/** Those settings as the config files are now. */
+export interface LogoInfo extends LogoSettings {
+  /** The project's config sets one of them: that file wins, so they are changed there. */
+  project: boolean;
+}
+
+export type LogoRequest = Partial<LogoSettings>;
+
 export interface CostLimitsRequest {
   /** Dollars; an empty list takes the limits away. */
   limits: number[];
@@ -319,6 +335,14 @@ export interface HistoryAgent {
   endedAt: number;
 }
 
+/** An agent that has ended, with everything the history's report shows of it. */
+export interface EndedAgent extends HistoryAgent {
+  /** What it was started to do; null when it was started without a task. */
+  task: string | null;
+  /** The whole of what it reported, where `HistoryAgent.result` is its first line. */
+  result: string | null;
+}
+
 export interface WorkspaceState {
   projectRoot: string;
   /** The key pressed before a dwa shortcut, in tmux notation (e.g. "C-q"). */
@@ -348,7 +372,11 @@ export interface WorkspaceState {
     limits?: number[];
     /** The highest of those limits that has been passed; null when none has. */
     crossed?: number | null;
+    /** How fast that total grows: dollars a minute over the last minute (`perMinute`). */
+    perMinute?: number;
   };
+  /** When the logo moves, as the config files say now; absent while the workspace is down. */
+  logo?: LogoSettings;
   /**
    * The usage limits of the account the main session runs under (its profile), from the
    * freshest report of any session of that profile, the ones that are gone included: a session
@@ -461,7 +489,11 @@ export type WizardKind =
   | "leader"
   | "limits"
   | "fixes"
-  | "questions";
+  | "questions"
+  /** The report of an agent that has ended, from the history pane. */
+  | "ended"
+  /** When the logo moves. */
+  | "logo";
 
 /** Everything the daemon can show in a popup: the wizards and the command menu. */
 export type PopupKind = WizardKind | "palette";
@@ -478,6 +510,8 @@ export const POPUP_KINDS: readonly PopupKind[] = [
   "limits",
   "fixes",
   "questions",
+  "ended",
+  "logo",
   "palette",
 ];
 

@@ -41,16 +41,21 @@ export async function hasSession(run: TmuxRunner): Promise<boolean> {
 export interface WorkspacePanes {
   top: string;
   left: string;
+  /** The rest of the left column, under the status pane: usage, runs, ended runs, logo. */
+  under: string[];
   main: string;
   right: string;
+  /** The history of ended agents, under the agents pane. */
+  history: string;
   /** The event feed, when the workspace starts with it shown. */
   feed?: string;
 }
 
 /**
- * Creates the session with the top bar across the whole width and the columns under it: status
- * pane, main session, agents pane, and the feed. The panes come out in the order a layout needs
- * (`paneOrder`); their sizes are the caller's to set, with `applyLayout`.
+ * Creates the session with the top bar across the whole width and the columns under it: the
+ * status pane with the panes under it, main session, agents pane with the history under it, and
+ * the feed. The panes come out in the order a layout needs (`paneOrder`); their sizes are the
+ * caller's to set, with `applyLayout`.
  */
 export async function createWorkspace(
   run: TmuxRunner,
@@ -58,8 +63,11 @@ export async function createWorkspace(
     cwd: string;
     top: PaneCommand;
     left: PaneCommand;
+    /** The panes under the status pane, top to bottom. */
+    under: PaneCommand[];
     main: PaneCommand;
     right: PaneCommand;
+    history: PaneCommand;
     /** Shown right of the agents pane from the start. */
     feed?: PaneCommand;
   },
@@ -124,6 +132,27 @@ export async function createWorkspace(
       ])
     : undefined;
   if (feed && options.feed) await setTitle(run, feed, options.feed.title);
+  // A split puts the new pane right after the one it splits: each is split from the one above.
+  const below = async (above: string, command: PaneCommand) => {
+    const pane = await run([
+      "split-window",
+      "-d",
+      "-v",
+      "-t",
+      above,
+      "-c",
+      cwd,
+      ...envArgs(command.env),
+      ...PRINT_PANE,
+      "--",
+      ...command.argv,
+    ]);
+    await setTitle(run, pane, command.title);
+    return pane;
+  };
+  const under: string[] = [];
+  for (const command of options.under) under.push(await below(under.at(-1) ?? left, command));
+  const history = await below(right, options.history);
   // Full width (-f) and above the columns (-b): one row over all of them.
   const top = await run([
     "split-window",
@@ -146,7 +175,7 @@ export async function createWorkspace(
   await setTitle(run, left, options.left.title);
   await setTitle(run, main, options.main.title);
   await setTitle(run, right, options.right.title);
-  return { top, left, main, right, feed };
+  return { top, left, under, main, right, history, feed };
 }
 
 export interface WindowInfo {

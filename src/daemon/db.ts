@@ -4,6 +4,7 @@ import type {
   AgentActivity,
   AgentKind,
   AgentState,
+  EndedAgent,
   HistoryAgent,
   WorkflowRunState,
   WorkflowStepState,
@@ -375,6 +376,8 @@ const MIGRATIONS = [
   // The fullest a session's context has been, in tokens, from its status line: what a job
   // cost in context is not to be had from the spend alone.
   "ALTER TABLE agents ADD COLUMN context_peak INTEGER;",
+  // An ended agent the user took out of the history by itself. The row stays.
+  "ALTER TABLE agents ADD COLUMN history_hidden INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const HANDOVER_COLUMNS = `id, name, state, detail, spawned_by AS spawnedBy, keep,
@@ -671,9 +674,37 @@ export class Store {
                 ELSE cost_base + COALESCE(cost_last, 0) END AS costUsd,
            stopped_at AS endedAt
          FROM agents WHERE kind = 'agent' AND state = 'stopped' AND stopped_at > ?
+           AND history_hidden = 0
          ORDER BY stopped_at DESC, rowid DESC LIMIT ?`,
       )
       .all(since, limit) as HistoryAgent[];
+  }
+
+  /** Takes one ended agent out of the history. Nothing of its row is deleted. */
+  hideEnded(id: string): void {
+    this.db
+      .query("UPDATE agents SET history_hidden = 1 WHERE id = ? AND state = 'stopped'")
+      .run(id);
+  }
+
+  /**
+   * An agent that has ended, with its task and the whole of what it reported: the text of its
+   * result in the feed, or the first line the row keeps once the feed has dropped that item.
+   */
+  endedAgent(id: string): EndedAgent | null {
+    return this.db
+      .query(
+        `SELECT id, name, role, task,
+           CASE WHEN cost_last IS NULL AND cost_base = 0 THEN NULL
+                ELSE cost_base + COALESCE(cost_last, 0) END AS costUsd,
+           stopped_at AS endedAt,
+           COALESCE(
+             (SELECT body FROM feed WHERE feed.agent_id = agents.id AND feed.kind = 'finish'
+              ORDER BY feed.id DESC LIMIT 1),
+             result_line) AS result
+         FROM agents WHERE id = ? AND kind = 'agent' AND state = 'stopped'`,
+      )
+      .get(id) as EndedAgent | null;
   }
 
   /**

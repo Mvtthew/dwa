@@ -437,3 +437,18 @@ Run on 2026-11-30 with Claude Code 2.1.332: five real interactive sessions (`~/c
 Not tried: a site that refuses automated fetches, a redirect, binary content, a rule for one domain (`WebFetch(domain:...)`), a model other than Haiku.
 
 What dwa does with it: nothing changes for the roles, which were right; `WebFetch` is now in the list the tools dialog offers (`BUILTIN_TOOLS`).
+
+## S18. Side columns as stacks of small panes
+
+Run on 2026-11-30 with tmux 3.8 on a spike server of its own (`spikes/s18/run.ts`, `bun spikes/s18/run.ts`), with `pane-border-status top`. The window was built as dwa builds it: three columns, then four panes split under the left one, one under the right one, and the top bar last.
+
+- **One layout string sizes a column of five panes and one of two.** A column is a `[...]` cell inside the `{...}` of the body. At 200x50 the left panes came out 6, 11, 12, 7 and 7 rows high and the right ones 22 and 24, exactly as written.
+- **Every pane under the first of a column is as large as its cell.** Its title is drawn on the border row above it, so a column of n panes gives n-1 rows to borders and nothing more.
+- **A cell of one row is accepted.** At 60x16, where 13 rows are left under the top bar, the left column was 3, 3, 1, 1 and 1 rows and the right one 9 and 3.
+- **The cells of a column have to add up to its height**, with a row for each border. A string whose column was 13 rows in a body of 47 was refused ("size mismatch after applying layout") and nothing changed.
+- **A split puts the new pane right after the one it splits**, so splitting each pane from the one above it gives the order the layout needs.
+- **Splitting the same small pane again and again runs out of room**: a pane of 13 rows took three splits, then "no space for a new pane"; a pane of one row takes none, one of three does. Splitting the tallest pane each time gave five panes in a 60x16 window.
+
+Not tested here: tmux 3.7, and how the titles of one-row panes read on a real terminal.
+
+What dwa does with it: `planLayout` gives both side columns their rows (`sideHeights`), never less than one a pane and always adding up; a new workspace builds the columns by splitting each pane from the one above; a workspace from before gets the panes it lacks by splitting main, across and down in turn.

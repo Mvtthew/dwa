@@ -5,6 +5,7 @@
 import { APP_NAME } from "../shared/constants.ts";
 import type {
   AgentInfo,
+  EndedAgent,
   FeedDetail,
   FeedKind,
   QuestionInfo,
@@ -14,7 +15,7 @@ import type {
 import { EFFORT_LEVELS } from "../shared/roles.ts";
 import type { WorkflowSummary } from "../shared/workflow.ts";
 import { fixesScreen, reportScreen } from "./fix-screens.ts";
-import { ago } from "./model.ts";
+import { ago, spent } from "./model.ts";
 import { type RoleStore, rolesScreen } from "./role-screens.ts";
 import { openRun } from "./run-screens.ts";
 import { leaderScreen, limitsScreen, toolsScreen } from "./tool-screens.ts";
@@ -225,6 +226,39 @@ export async function feedScreen(api: WizardApi, id: string, now = Date.now()): 
   }
   rows.push(close);
   return { title, rows };
+}
+
+/** The report of an agent that has ended: what it was asked, what it cost, all it answered. */
+export async function endedScreen(api: WizardApi, id: string, now = Date.now()): Promise<Screen> {
+  const agent = await api.call<EndedAgent>("GET", `/agents/ended?id=${encodeURIComponent(id)}`);
+  const facts = [
+    agent.role && agent.role !== agent.name ? agent.role : null,
+    spent(agent.costUsd),
+    `ended ${ago(agent.endedAt, now)}`,
+  ].filter((fact) => fact !== null);
+  return {
+    title: "Ended agent",
+    rows: [
+      { kind: "heading", text: agent.name },
+      { kind: "note", text: facts.join(" · ") },
+      { kind: "note", text: "" },
+      { kind: "heading", text: "Task" },
+      { kind: "note", text: agent.task || "(no task: started to wait for one)" },
+      { kind: "note", text: "" },
+      { kind: "heading", text: "Report" },
+      { kind: "note", text: agent.result ?? "It was stopped without a report." },
+      { kind: "note", text: "" },
+      {
+        kind: "button",
+        label: "Hide from the history",
+        run: async () => {
+          await api.call("POST", "/agents/history/hide", { id: agent.id });
+          return { close: true };
+        },
+      },
+      close,
+    ],
+  };
 }
 
 export function agentScreen(api: WizardApi): Screen {

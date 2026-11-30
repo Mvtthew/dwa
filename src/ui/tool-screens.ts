@@ -1,11 +1,14 @@
 // The "Agent tools" dialog: what one session can use, switches to block or allow each thing,
 // and the three ways to save a change. Rows and requests only, like the other screens.
+
+import { DEFAULT_LOGO } from "../shared/constants.ts";
 import type {
   Applied,
   CapsInfo,
   CostLimitsInfo,
   LeaderInfo,
   LeaderResult,
+  LogoInfo,
   RefreshResult,
   RestartWhen,
   SessionRef,
@@ -524,6 +527,104 @@ export function parseLimits(text: string): number[] {
     }
     return value;
   });
+}
+
+/** A rate as it is typed and shown: dollars a minute with two decimals. */
+const rateText = (rate: number) => rate.toFixed(2);
+
+/**
+ * When the logo moves: whether at all, and the rates of spending at which each stronger effect
+ * begins. Kept in the personal config; they hold within a few seconds.
+ */
+export async function logoScreen(api: WizardApi): Promise<Screen> {
+  const [info, state] = await Promise.all([
+    api.call<LogoInfo>("GET", "/logo"),
+    api.call<WorkspaceState>("GET", "/state"),
+  ]);
+  const now =
+    state.costs?.perMinute === undefined
+      ? "Nothing is known yet of what is being spent."
+      : `Spending now: $${rateText(state.costs.perMinute)} a minute, over the last minute.`;
+  const what =
+    "While a session works the logo moves, and the faster the workspace spends the more it does:\na slow fade below the first rate, then a band that crosses it, a faster band in colour, and\ntwo bands with sparks. It is still while nothing works.";
+  const title = "Logo effects";
+  if (info.project) {
+    return {
+      title,
+      rows: [
+        { kind: "note", text: what },
+        { kind: "note", text: now },
+        {
+          kind: "note",
+          tone: "attention",
+          text: `${info.animate ? info.rates.map((rate) => `$${rateText(rate)}`).join(", ") : "Off"}, set in the project's .dwa/config.toml ([layout] logo_animation,\nlogo_rates), which wins over your personal setting. Change them there.`,
+        },
+        close,
+      ],
+    };
+  }
+  const save = async (values: Values): Promise<Outcome> => {
+    const rates = ["sweep", "hot", "blaze"].map((key) => {
+      const text = (values[key] ?? "").trim().replace(/^\$/, "");
+      const rate = Number(text);
+      if (text === "" || !Number.isFinite(rate) || rate <= 0) {
+        throw new Error(
+          `"${values[key] ?? ""}" is not a rate. Give dollars a minute, such as 0.50.`,
+        );
+      }
+      return rate;
+    });
+    const result = await api.call<LogoInfo>("POST", "/logo", {
+      animate: values.animate !== "off",
+      rates,
+    });
+    return {
+      to: doneScreen("Logo effects saved", [
+        result.animate
+          ? `The band from $${rateText(result.rates[0])} a minute, in colour from $${rateText(result.rates[1])}, with sparks from $${rateText(result.rates[2])}.`
+          : "Off: the logo stays still.",
+        "Saved in your personal config, for every project. It holds within a few seconds; nothing was restarted.",
+      ]),
+    };
+  };
+  const reset = async (): Promise<Outcome> => {
+    await api.call<LogoInfo>("POST", "/logo", DEFAULT_LOGO);
+    return { to: await logoScreen(api) };
+  };
+  return {
+    title,
+    rows: [
+      { kind: "note", text: what },
+      { kind: "note", text: now },
+      {
+        kind: "choice",
+        key: "animate",
+        label: "The logo",
+        options: [
+          { value: "on", label: "moves while sessions work" },
+          { value: "off", label: "stays still" },
+        ],
+      },
+      { kind: "heading", text: "Dollars a minute at which each effect begins" },
+      { kind: "input", key: "sweep", label: "Sweep", placeholder: rateText(DEFAULT_LOGO.rates[0]) },
+      {
+        kind: "input",
+        key: "hot",
+        label: "Hot sweep",
+        placeholder: rateText(DEFAULT_LOGO.rates[1]),
+      },
+      { kind: "input", key: "blaze", label: "Blaze", placeholder: rateText(DEFAULT_LOGO.rates[2]) },
+      { kind: "button", label: "Save", tone: "good", run: save },
+      { kind: "button", label: "Back to the built-in rates", run: reset },
+      close,
+    ],
+    values: {
+      animate: info.animate ? "on" : "off",
+      sweep: rateText(info.rates[0]),
+      hot: rateText(info.rates[1]),
+      blaze: rateText(info.rates[2]),
+    },
+  };
 }
 
 /**

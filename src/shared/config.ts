@@ -155,6 +155,22 @@ const LayoutSchema = z.strictObject({
   side_scale_max: z.number().int().min(100).max(200).optional(),
   /** Whether an agent another session started is shown by itself. On unless this says false. */
   auto_open: z.boolean().optional(),
+  /** Whether the logo moves while sessions work. On unless this says false. */
+  logo_animation: z.boolean().optional(),
+  /**
+   * The rates of spending, in dollars a minute, at which the logo's sweep, hot sweep and blaze
+   * begin, lowest first (`DEFAULT_LOGO`).
+   */
+  logo_rates: z
+    .array(z.number().positive().max(1000))
+    .length(3)
+    .refine(
+      (rates) => rates.every((rate, index) => index === 0 || rate > (rates[index - 1] ?? 0)),
+      {
+        message: "give three rates, each higher than the one before",
+      },
+    )
+    .optional(),
 });
 
 const ConfigSchema = z.strictObject({

@@ -10,6 +10,15 @@ export const APP_LOGO: readonly string[] = [
   "│____╱  ╲_╱╲_╱_╱   ╲_╲",
 ];
 
+/**
+ * The logo's effects unless `[layout]` says otherwise: on, and the rates in dollars a minute at
+ * which the sweep, the hot sweep and the blaze begin.
+ */
+export const DEFAULT_LOGO: { animate: boolean; rates: [number, number, number] } = {
+  animate: true,
+  rates: [0.1, 0.5, 1.5],
+};
+
 /** Name of the private tmux server socket (`tmux -L <name>`), so the user's own tmux is never touched. */
 export const TMUX_SOCKET_NAME = APP_NAME;
 

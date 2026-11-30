@@ -14,10 +14,12 @@ import {
   moveRole,
   noticeEdits,
   originTarget,
+  ownLayout,
   renameRole,
   roleHistory,
   roleTemplate,
   roleUsers,
+  saveLayout,
   saveRoleText,
   saveValues,
   scopeWarnings,
@@ -87,6 +89,97 @@ describe("saveValues", () => {
     expect(() => saveValues({ kind: "defaults" }, { prompt: "x" }, "x", ctx)).toThrow(
       "cannot hold",
     );
+  });
+
+  test("writes into [layout] of a config in place, removes with null, and refuses rates that are no rates", () => {
+    const personal = join(dir, "home", "dwa", "config.toml");
+    const written = `# My own settings.
+default_profile = "me"
+
+[layout]
+# Narrow on purpose.
+status_width = 24   # columns
+
+[profiles.me]
+command = "claude"
+`;
+    mkdirSync(join(dir, "home", "dwa"), { recursive: true });
+    writeFileSync(personal, written);
+    const text = () => readFileSync(personal, "utf8");
+    expect(ownLayout("user", ctx)).toEqual({ status_width: 24 });
+
+    const first = saveLayout(
+      { logo_animation: false, logo_rates: [0.2, 1, 3] },
+      "logo effects",
+      "user",
+      ctx,
+    );
+    // Only the two lines are new, in the table that was there; the rest is byte for byte.
+    const added = "logo_animation = false\nlogo_rates = [0.2, 1, 3]\n";
+    expect(text()).toContain(added);
+    expect(text().replace(added, "")).toBe(written);
+    expect(text().indexOf(added)).toBeGreaterThan(text().indexOf("[layout]"));
+    expect(text().indexOf(added)).toBeLessThan(text().indexOf("[profiles.me]"));
+    expect(ownLayout("user", ctx)).toEqual({
+      status_width: 24,
+      logo_animation: false,
+      logo_rates: [0.2, 1, 3],
+    });
+
+    // A key is changed where it stands; one that is not named stays.
+    saveLayout({ logo_rates: [0.5, 2, 4] }, "logo effects", "user", ctx);
+    expect(text().replace("logo_animation = false\nlogo_rates = [0.5, 2, 4]\n", "")).toBe(written);
+
+    // Rates that are not three ascending amounts are not written, nor anything with them.
+    const before = text();
+    for (const rates of [
+      [1, 0.5, 2],
+      [0.1, 0.5],
+      [0.1, 0.5, 0.5],
+      [0, 1, 2],
+      [1, 2, 3000],
+    ]) {
+      expect(() =>
+        saveLayout({ logo_animation: true, logo_rates: rates }, "x", "user", ctx),
+      ).toThrow();
+      expect(text()).toBe(before);
+    }
+
+    // Null removes a key; removing one that is not there changes nothing.
+    saveLayout({ logo_animation: null }, "logo effects", "user", ctx);
+    expect(text().replace("logo_rates = [0.5, 2, 4]\n", "")).toBe(written);
+    const last = saveLayout(
+      { logo_animation: null, logo_rates: null },
+      "logo effects",
+      "user",
+      ctx,
+    );
+    expect(text()).toBe(written);
+    expect(ownLayout("user", ctx)).toEqual({ status_width: 24 });
+    // The file as it was found is version 1, and the text that equals it again is that version.
+    expect([first.n, first.source, last.n]).toEqual([2, "logo effects", 1]);
+    const again = saveLayout(
+      { logo_animation: null, logo_rates: null },
+      "logo effects",
+      "user",
+      ctx,
+    );
+    expect(text()).toBe(written);
+    expect(again.n).toBe(last.n);
+
+    // The project's file is another one: nothing of this reached it, and it is written the same way.
+    const project = configText();
+    expect(ownLayout("project", ctx).logo_rates).toBeUndefined();
+    saveLayout({ logo_animation: false }, "test", "project", ctx);
+    // It has no [layout] yet: the table comes after everything that was there.
+    expect(configText().startsWith(project)).toBe(true);
+    expect(configText().slice(project.length).trim()).toBe("[layout]\nlogo_animation = false");
+    expect(ownLayout("project", ctx).logo_animation).toBe(false);
+    expect(text()).toBe(written);
+    // A file that is not there yet gets the table alone.
+    rmSync(personal);
+    saveLayout({ logo_rates: [0.2, 1, 3] }, "logo effects", "user", ctx);
+    expect(text()).toBe("[layout]\nlogo_rates = [0.2, 1, 3]\n");
   });
 
   test("refuses values that would make the file invalid and writes nothing", () => {

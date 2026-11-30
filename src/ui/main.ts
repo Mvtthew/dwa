@@ -14,16 +14,27 @@ import { createAgentsView } from "./agents.ts";
 import { createDesigner } from "./designer.ts";
 import { createFeedView } from "./feed.ts";
 import { fixesScreen, fixScreen, reportScreen } from "./fix-screens.ts";
+import { createHistoryView } from "./history.ts";
+import { createLogoView } from "./logo.ts";
 import { REPORT_SUBJECT } from "./model.ts";
 import { roleScreen, rolesScreen } from "./role-screens.ts";
 import { diskRoleStore } from "./role-store.ts";
 import { openRun } from "./run-screens.ts";
+import { createRunsView } from "./runs.ts";
 import { createStatusView } from "./status.ts";
-import { leaderScreen, limitsScreen, toolsPickScreen, toolsScreen } from "./tool-screens.ts";
+import {
+  leaderScreen,
+  limitsScreen,
+  logoScreen,
+  toolsPickScreen,
+  toolsScreen,
+} from "./tool-screens.ts";
 import { createTopbarView } from "./topbar.ts";
+import { createUsageView } from "./usage.ts";
 import { createWizard, type Outcome, type Screen } from "./wizard.ts";
 import {
   agentScreen,
+  endedScreen,
   feedScreen,
   menuScreen,
   messagesScreen,
@@ -34,7 +45,19 @@ import {
 import { type DesignDeps, designListScreen, openDesign } from "./workflow-screens.ts";
 import { diskWorkflowStore } from "./workflow-store.ts";
 
-export type UiView = "status" | "agents" | "topbar" | "feed";
+/** The panes of the workspace window that dwa draws, by the name the `ui` command takes. */
+export const UI_VIEWS = [
+  "status",
+  "usage",
+  "runs",
+  "runs-done",
+  "logo",
+  "agents",
+  "history",
+  "topbar",
+  "feed",
+] as const;
+export type UiView = (typeof UI_VIEWS)[number];
 
 const POLL_MS = 500;
 
@@ -67,6 +90,12 @@ function exitWithTerminal(cleanup: () => void): void {
   timer.unref();
 }
 
+/** What every pane is to the loop that feeds it. */
+interface Pane {
+  update(state: WorkspaceState, nowMs: number): void;
+  showMessage(message: string): void;
+}
+
 /** Runs one dashboard pane until its tmux pane is closed. */
 export async function runUi(view: UiView, projectRoot: string): Promise<never> {
   const renderer = await createCliRenderer({
@@ -85,35 +114,48 @@ export async function runUi(view: UiView, projectRoot: string): Promise<never> {
 
   if (view === "feed") return runFeed(renderer, projectRoot, post);
 
-  const pane =
-    view === "agents"
-      ? createAgentsView(renderer, {
-          toggle: (agentId) => post("/agents/toggle", { target: agentId }),
-          openGroup: (agentId) => post("/agents/open-group", { target: agentId }),
-          close: () => post("/agents/close"),
-          tools: (agentId) => post("/popup", { kind: "tools", subject: agentId }),
-          // The user's own doing: no session is named as the one that asks.
-          stop: (agentId) => post("/agents/stop", { target: agentId }),
-          restart: (agentId) => post("/agents/restart", { target: agentId }),
-          questions: () => post("/popup", { kind: "questions" }),
-          run: (runId) => post("/popup", { kind: "design", subject: `run:${runId}` }),
-          main: () => post("/focus"),
-          clearHistory: () => post("/agents/history/clear"),
-        })
-      : view === "topbar"
-        ? createTopbarView(renderer, (action, x) => {
-            if ("menu" in action) return post("/menu", { category: action.menu, x });
-            if ("toggle" in action) return post(`/${action.toggle}/toggle`);
-            if ("workspace" in action) {
-              return action.workspace === "detach" ? post("/detach") : post("/down/confirm", { x });
-            }
-            return post("/popup", { kind: action.popup, subject: action.subject });
-          })
-        : createStatusView(renderer, {
-            version: pkg.version,
-            run: (action, subject) => post("/popup", { kind: action, subject }),
-            clearHistory: () => post("/workflows/history/clear"),
-          });
+  const openRun = (runId: number) => post("/popup", { kind: "design", subject: `run:${runId}` });
+  const clearRuns = () => post("/workflows/history/clear");
+  const panes: Record<Exclude<UiView, "feed">, () => Pane> = {
+    agents: () =>
+      createAgentsView(renderer, {
+        toggle: (agentId) => post("/agents/toggle", { target: agentId }),
+        openGroup: (agentId) => post("/agents/open-group", { target: agentId }),
+        close: () => post("/agents/close"),
+        tools: (agentId) => post("/popup", { kind: "tools", subject: agentId }),
+        // The user's own doing: no session is named as the one that asks.
+        stop: (agentId) => post("/agents/stop", { target: agentId }),
+        restart: (agentId) => post("/agents/restart", { target: agentId }),
+        questions: () => post("/popup", { kind: "questions" }),
+        run: openRun,
+        main: () => post("/focus"),
+      }),
+    history: () =>
+      createHistoryView(renderer, {
+        report: (agentId) => post("/popup", { kind: "ended", subject: agentId }),
+        hide: (agentId) => post("/agents/history/hide", { id: agentId }),
+        clear: () => post("/agents/history/clear"),
+      }),
+    topbar: () =>
+      createTopbarView(renderer, (action, x) => {
+        if ("menu" in action) return post("/menu", { category: action.menu, x });
+        if ("toggle" in action) return post(`/${action.toggle}/toggle`);
+        if ("workspace" in action) {
+          return action.workspace === "detach" ? post("/detach") : post("/down/confirm", { x });
+        }
+        return post("/popup", { kind: action.popup, subject: action.subject });
+      }),
+    status: () => createStatusView(renderer),
+    usage: () => createUsageView(renderer),
+    runs: () => createRunsView(renderer, { ended: false, open: openRun, clear: clearRuns }),
+    "runs-done": () => createRunsView(renderer, { ended: true, open: openRun, clear: clearRuns }),
+    logo: () =>
+      createLogoView(renderer, {
+        version: pkg.version,
+        settings: () => post("/popup", { kind: "logo" }),
+      }),
+  };
+  const pane = panes[view]();
 
   while (true) {
     try {
@@ -264,21 +306,25 @@ export async function runWizard(
                     ? await limitsScreen(api)
                     : kind === "questions"
                       ? await questionsScreen(api)
-                      : kind === "fixes"
-                        ? subject === REPORT_SUBJECT
-                          ? await reportScreen(api)
-                          : subject
-                            ? await fixScreen(api, Number(subject))
-                            : await fixesScreen(api)
-                        : kind === "tools"
-                          ? subject
-                            ? await toolsScreen(api, subject)
-                            : await toolsPickScreen(api)
-                          : kind === "roles"
-                            ? subject
-                              ? roleScreen(api, store(), parseRef(subject))
-                              : rolesScreen(api, store())
-                            : await workflowsScreen(api, design);
+                      : kind === "ended"
+                        ? await endedScreen(api, subject ?? "")
+                        : kind === "logo"
+                          ? await logoScreen(api)
+                          : kind === "fixes"
+                            ? subject === REPORT_SUBJECT
+                              ? await reportScreen(api)
+                              : subject
+                                ? await fixScreen(api, Number(subject))
+                                : await fixesScreen(api)
+                            : kind === "tools"
+                              ? subject
+                                ? await toolsScreen(api, subject)
+                                : await toolsPickScreen(api)
+                              : kind === "roles"
+                                ? subject
+                                  ? roleScreen(api, store(), parseRef(subject))
+                                  : rolesScreen(api, store())
+                                : await workflowsScreen(api, design);
     }
   } catch (error) {
     console.error((error as Error).message);

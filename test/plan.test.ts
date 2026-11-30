@@ -3,14 +3,29 @@ import {
   DEFAULT_LAYOUT,
   type LayoutPanes,
   type LayoutPlan,
+  LOGO_ROWS,
   layoutChecksum,
   layoutString,
+  leftPanes,
+  NO_WANTS,
   type PlanInput,
   paneOrder,
   planLayout,
+  type SideWants,
+  sideHeights,
 } from "../src/tmux/plan.ts";
 
-const PANES: LayoutPanes = { top: "%4", left: "%0", main: "%1", right: "%2" };
+const PANES: LayoutPanes = {
+  top: "%4",
+  left: "%0",
+  usage: "%13",
+  runs: "%14",
+  runsDone: "%15",
+  logo: "%16",
+  main: "%1",
+  right: "%2",
+  history: "%17",
+};
 const input = (over: Partial<PlanInput>): PlanInput => ({
   width: 200,
   height: 50,
@@ -94,6 +109,119 @@ function check(cell: Parsed): string[] {
 }
 
 const body = (text: string) => text.slice(text.indexOf(",") + 1);
+const sum = (rows: number[]) => rows.reduce((all, row) => all + row, 0);
+/** Side panes with a lot to show. */
+const FULL: SideWants = { status: 9, usage: 9, runs: 6, runsDone: 4, history: 30 };
+const heights = (bodyHeight: number, wants: SideWants) => {
+  const made = sideHeights(bodyHeight, wants);
+  if (!made) throw new Error(`no heights for ${bodyHeight} rows`);
+  return made;
+};
+
+describe("the rows of the side columns", () => {
+  test("every pane gets what it wants and the logo's pane the rows nobody wants", () => {
+    expect(heights(47, NO_WANTS)).toEqual({ left: [5, 7, 1, 1, 29], right: [45, 1] });
+    expect(heights(47, { ...FULL, history: 12 })).toEqual({
+      left: [9, 9, 6, 4, 15],
+      right: [34, 12],
+    });
+    // Exactly enough: the logo's pane has its own rows and no more.
+    const exact = sum([9, 9, 6, 4, LOGO_ROWS]) + 4;
+    expect(heights(exact, FULL).left).toEqual([9, 9, 6, 4, LOGO_ROWS]);
+    expect(heights(exact + 3, FULL).left).toEqual([9, 9, 6, 4, LOGO_ROWS + 3]);
+  });
+
+  test("the rows of a column and its borders are the body's, whatever is wanted", () => {
+    const wants: SideWants[] = [
+      NO_WANTS,
+      FULL,
+      { status: 5, usage: 7, runs: 40, runsDone: 1, history: 1 },
+      { status: 30, usage: 9, runs: 1, runsDone: 25, history: 200 },
+      { status: 0, usage: 0, runs: 0, runsDone: 0, history: 0 },
+      { status: 5.4, usage: 7.5, runs: 2.2, runsDone: 1, history: 3.6 },
+    ];
+    for (let bodyHeight = 9; bodyHeight <= 130; bodyHeight++) {
+      for (const want of wants) {
+        const { left, right } = heights(bodyHeight, want);
+        expect(left).toHaveLength(5);
+        expect(sum(left) + 4).toBe(bodyHeight);
+        expect(sum(right) + 1).toBe(bodyHeight);
+        for (const rows of [...left, ...right]) {
+          expect(Number.isInteger(rows)).toBe(true);
+          expect(rows).toBeGreaterThanOrEqual(1);
+        }
+        // No pane has more than it asked for, the logo's apart.
+        const asked = [want.status, want.usage, want.runs, want.runsDone];
+        left.slice(0, 4).forEach((rows, index) => {
+          expect(rows).toBeLessThanOrEqual(Math.max(1, Math.round(asked[index] ?? 1)));
+        });
+      }
+    }
+  });
+
+  test("a short column takes the rows in order: ended runs, logo, runs, usage, status", () => {
+    const want: SideWants = { status: 6, usage: 8, runs: 5, runsDone: 4, history: 1 };
+    const full = sum([6, 8, 5, 4, LOGO_ROWS]) + 4;
+    const left = (short: number) => heights(full - short, want).left;
+    expect(left(0)).toEqual([6, 8, 5, 4, 7]);
+    // The ended runs first, down to their title and one run.
+    expect(left(1)).toEqual([6, 8, 5, 3, 7]);
+    expect(left(2)).toEqual([6, 8, 5, 2, 7]);
+    // Then the logo's pane, down to one row.
+    expect(left(3)).toEqual([6, 8, 5, 2, 6]);
+    expect(left(8)).toEqual([6, 8, 5, 2, 1]);
+    // Then the runs down to two rows, the ended runs to one, the runs to one.
+    expect(left(9)).toEqual([6, 8, 4, 2, 1]);
+    expect(left(11)).toEqual([6, 8, 2, 2, 1]);
+    expect(left(12)).toEqual([6, 8, 2, 1, 1]);
+    expect(left(13)).toEqual([6, 8, 1, 1, 1]);
+    // Then the meters, and the status pane last.
+    expect(left(14)).toEqual([6, 7, 1, 1, 1]);
+    expect(left(20)).toEqual([6, 1, 1, 1, 1]);
+    expect(left(21)).toEqual([5, 1, 1, 1, 1]);
+    expect(left(25)).toEqual([1, 1, 1, 1, 1]);
+    expect(sideHeights(full - 26, want)).toBeNull();
+  });
+
+  test("the history has at most half of its column", () => {
+    expect(heights(47, { ...NO_WANTS, history: 10 }).right).toEqual([36, 10]);
+    expect(heights(47, { ...NO_WANTS, history: 23 }).right).toEqual([23, 23]);
+    expect(heights(47, { ...NO_WANTS, history: 24 }).right).toEqual([23, 23]);
+    expect(heights(47, { ...NO_WANTS, history: 500 }).right).toEqual([23, 23]);
+    expect(heights(48, { ...NO_WANTS, history: 500 }).right).toEqual([24, 23]);
+    for (let bodyHeight = 9; bodyHeight <= 130; bodyHeight++) {
+      const [agents, history] = heights(bodyHeight, FULL).right;
+      expect(history).toBeLessThanOrEqual(agents);
+    }
+  });
+
+  test("a body too low for five panes and their borders has none", () => {
+    expect(sideHeights(8, NO_WANTS)).toBeNull();
+    expect(sideHeights(9, NO_WANTS)).toEqual({ left: [1, 1, 1, 1, 1], right: [7, 1] });
+  });
+
+  test("the smallest window still has a plan, with every side pane in it", () => {
+    for (const side of [undefined, NO_WANTS, FULL]) {
+      const made = plan({ width: 60, height: 16, side });
+      expect(made.bodyHeight).toBe(13);
+      expect(sum(made.leftRows) + 4).toBe(13);
+      expect(sum(made.rightRows) + 1).toBe(13);
+      expect(Math.min(...made.leftRows, ...made.rightRows)).toBeGreaterThanOrEqual(1);
+      const panes = panesFor({});
+      expect(check(parse(body(layoutString(made, panes))))).toEqual(paneOrder(panes, []));
+    }
+    expect(plan({ width: 60, height: 16 }).leftRows).toEqual([5, 1, 1, 1, 1]);
+  });
+
+  test("the plan carries what the side panes want into the layout", () => {
+    const made = plan({ side: { ...FULL, history: 12 } });
+    expect(made).toMatchObject({ leftRows: [9, 9, 6, 4, 15], rightRows: [34, 12] });
+    expect(plan({})).toMatchObject({ leftRows: [5, 7, 1, 1, 29], rightRows: [45, 1] });
+    expect(body(layoutString(made, panesFor({})))).toContain(
+      "{30x47,0,3[30x9,0,3,0,30x9,0,13,13,30x6,0,23,14,30x4,0,30,15,30x15,0,35,16],",
+    );
+  });
+});
 
 describe("the layout plan", () => {
   test("a 200-column window keeps today's sizes, with one agent under main", () => {
@@ -189,24 +317,25 @@ describe("the layout string", () => {
   });
 
   test("the wide layout of the spike comes out character for character", () => {
+    // The centre is S13's; the side columns are the stacks of S18.
     const sizes = { ...DEFAULT_LAYOUT, mainMinWidth: 100, agentMinWidth: 80 };
     const over = { width: 420, height: 70, sizes, shell: true, agents: ["%5", "%6", "%7", "%8"] };
     expect(layoutString(plan(over), panesFor(over))).toBe(
-      "b78d,420x70,0,0[420x2,0,0,4,420x67,0,3{42x67,0,3,0,271x67,43,3[271x51,43,3{101x51,43,3,1,84x51,145,3[84x25,145,3,5,84x25,145,29,6],84x51,230,3[84x25,230,3,7,84x25,230,29,8]},271x15,43,55,9],48x67,315,3,2,56x67,364,3,3}]",
+      "1818,420x70,0,0[420x2,0,0,4,420x67,0,3{42x67,0,3[42x5,0,3,0,42x7,0,9,13,42x1,0,17,14,42x1,0,19,15,42x49,0,21,16],271x67,43,3[271x51,43,3{101x51,43,3,1,84x51,145,3[84x25,145,3,5,84x25,145,29,6],84x51,230,3[84x25,230,3,7,84x25,230,29,8]},271x15,43,55,9],48x67,315,3[48x65,315,3,2,48x1,315,69,17],56x67,364,3,3}]",
     );
   });
 
   test("without a shell, main and the columns stand straight in the row", () => {
     const over = { width: 400, height: 70, agents: ["%8"] };
     expect(layoutString(plan(over), panesFor(over))).toBe(
-      "0c74,400x70,0,0[400x2,0,0,4,400x67,0,3{42x67,0,3,0,125x67,43,3,1,125x67,169,3,8,48x67,295,3,2,56x67,344,3,3}]",
+      "6928,400x70,0,0[400x2,0,0,4,400x67,0,3{42x67,0,3[42x5,0,3,0,42x7,0,9,13,42x1,0,17,14,42x1,0,19,15,42x49,0,21,16],125x67,43,3,1,125x67,169,3,8,48x67,295,3[48x65,295,3,2,48x1,295,69,17],56x67,344,3,3}]",
     );
   });
 
   test("main alone is a plain cell", () => {
     const over = { feed: false };
     expect(body(layoutString(plan(over), panesFor(over)))).toBe(
-      "200x50,0,0[200x2,0,0,4,200x47,0,3{30x47,0,3,0,134x47,31,3,1,34x47,166,3,2}]",
+      "200x50,0,0[200x2,0,0,4,200x47,0,3{30x47,0,3[30x5,0,3,0,30x7,0,9,13,30x1,0,17,14,30x1,0,19,15,30x29,0,21,16],134x47,31,3,1,34x47,166,3[34x45,166,3,2,34x1,166,49,17]}]",
     );
   });
 
@@ -217,7 +346,9 @@ describe("the layout string", () => {
         for (const feed of [true, false]) {
           for (const shell of [true, false]) {
             for (const count of [0, 1, 2, 4, 7]) {
-              const over = { width, height, feed, shell, agents: agents.slice(0, count) };
+              // What the side panes want changes with the window too: little, or a lot.
+              const side = (width + height) % 2 === 0 ? undefined : FULL;
+              const over = { width, height, feed, shell, agents: agents.slice(0, count), side };
               const made = planLayout(input(over));
               if (!made) continue;
               const shown = Math.min(count, made.capacity);
@@ -226,6 +357,18 @@ describe("the layout string", () => {
               const root = parse(body(layoutString(fitted, panes)));
               expect([root.width, root.height]).toEqual([width, height]);
               expect(check(root)).toEqual(paneOrder(panes, agents.slice(0, shown)));
+              // The side columns are stacks: five panes at the left, two at the right.
+              const columns = root.cells[1]?.cells ?? [];
+              const [left, right] = [
+                columns[0],
+                columns[feed ? columns.length - 2 : columns.length - 1],
+              ];
+              expect(left?.dir).toBe("v");
+              expect(left?.cells.map((cell) => cell.pane)).toEqual(leftPanes(panes));
+              expect(left?.cells.map((cell) => cell.height)).toEqual(fitted.leftRows);
+              expect(right?.dir).toBe("v");
+              expect(right?.cells.map((cell) => cell.pane)).toEqual([panes.right, panes.history]);
+              expect(right?.cells.map((cell) => cell.height)).toEqual(fitted.rightRows);
               if (fitted.mode === "wide" && shown > 0) {
                 expect(fitted.main).toBeGreaterThanOrEqual(DEFAULT_LAYOUT.mainMinWidth);
                 for (const column of fitted.columns) {

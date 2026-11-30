@@ -77,6 +77,14 @@ export const SHORTCUTS: readonly Shortcut[] = [
     prefixOnly: true,
   },
   {
+    key: "o",
+    label: "Logo effects",
+    category: "Workspace",
+    action: { popup: "logo" },
+    // Alt+O may be a key of the session's own.
+    prefixOnly: true,
+  },
+  {
     key: "d",
     label: "Detach",
     category: "Workspace",

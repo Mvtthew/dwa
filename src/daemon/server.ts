@@ -13,6 +13,7 @@ import {
   FEED_CLEAR_SCOPES,
   type FixDecision,
   type LeaderRequest,
+  type LogoRequest,
   POPUP_KINDS,
   type RefreshRequest,
   type RestartWhen,
@@ -183,6 +184,11 @@ export function startServer(options: ServerOptions) {
       case "POST /agents/history/clear":
         workspace.clearHistory("agents");
         return json({ ok: true });
+      case "POST /agents/history/hide":
+        workspace.hideEnded((await body<{ id?: string }>(request)).id ?? "");
+        return json({ ok: true });
+      case "GET /agents/ended":
+        return json(workspace.endedAgent(new URL(request.url).searchParams.get("id") ?? ""));
       case "POST /workflows/history/clear":
         workspace.clearHistory("runs");
         return json({ ok: true });
@@ -200,6 +206,10 @@ export function startServer(options: ServerOptions) {
         return json(await workspace.costLimitsInfo());
       case "POST /costs/limits":
         return json(await workspace.setCostLimits(await body<CostLimitsRequest>(request)));
+      case "GET /logo":
+        return json(await workspace.logoInfo());
+      case "POST /logo":
+        return json(await workspace.setLogo(await body<LogoRequest>(request)));
       case "GET /main/leader":
         return json(await workspace.leaderInfo());
       case "POST /main/leader":

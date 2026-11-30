@@ -30,6 +30,7 @@ import {
 import {
   APP_NAME,
   DEFAULT_KEY_PREFIX,
+  DEFAULT_LOGO,
   DEFAULT_MAX_SUBLEADERS,
   DEFAULT_MAX_WORKERS,
   ROLE_AUTHOR_ROLE,
@@ -46,11 +47,15 @@ import type {
   CapsRequest,
   CostLimitsInfo,
   CostLimitsRequest,
+  EndedAgent,
   FinishedAgent,
   HookRequest,
   LeaderInfo,
   LeaderRequest,
   LeaderResult,
+  LogoInfo,
+  LogoRequest,
+  LogoSettings,
   PopupKind,
   RefreshRequest,
   RefreshResult,
@@ -65,7 +70,16 @@ import type {
   UpRequest,
   WorkspaceState,
 } from "../shared/protocol.ts";
-import { describeTarget, noticeEdits, ownMain, saveMain, saveValues } from "../shared/role-edit.ts";
+import { addSample, perMinute, RATE_STEP_MS, type RateSample } from "../shared/rate.ts";
+import {
+  describeTarget,
+  noticeEdits,
+  ownLayout,
+  ownMain,
+  saveLayout,
+  saveMain,
+  saveValues,
+} from "../shared/role-edit.ts";
 import {
   guideEntries,
   roleGuideList,
@@ -97,6 +111,7 @@ import {
 import { type Scope, scopeLabel } from "../shared/scope.ts";
 import { NO_REPORT_ROLES, SELFHEAL_ROLE } from "../shared/selfheal.ts";
 import type { ShortcutCategory } from "../shared/shortcuts.ts";
+import { sideWants, wantsKey } from "../shared/side.ts";
 import { SKILL_FILE, skillHeader } from "../shared/skill-file.ts";
 import { skillGuideEntries, skillGuidePrompt, skillTask } from "../shared/skill-guide.ts";
 import {
@@ -129,6 +144,7 @@ import {
   respawnPane,
   returnToPool,
   SESSION,
+  setTitle,
   showFeed,
   showPane,
   spawnPoolWindow,
@@ -137,7 +153,14 @@ import {
   toggleZoom,
   windowInfo,
 } from "../tmux/layout.ts";
-import { type LayoutPanes, layoutString, paneOrder, planLayout } from "../tmux/plan.ts";
+import {
+  type LayoutPanes,
+  layoutString,
+  NO_WANTS,
+  paneOrder,
+  planLayout,
+  type SideWants,
+} from "../tmux/plan.ts";
 import {
   costAfter,
   crossedLimit,
@@ -185,8 +208,23 @@ interface Frame {
   top: string;
   left: string;
   right: string;
+  /** The panes under the status pane and the one under the agents pane. */
+  usage: string;
+  runs: string;
+  runsDone: string;
+  logo: string;
+  history: string;
   sizes: LayoutSizes;
 }
+
+/** The panes a frame stored before the side columns were stacks does not have, with their views. */
+const STACKED: ReadonlyArray<readonly [keyof Frame & string, view: string, title: string]> = [
+  ["usage", "usage", "usage"],
+  ["runs", "runs", "workflows"],
+  ["runsDone", "runs-done", "runs done"],
+  ["logo", "logo", APP_NAME],
+  ["history", "history", "history"],
+];
 
 /** What the workspace window holds now, read from tmux. */
 interface Shown {
@@ -406,7 +444,9 @@ export class Workspace {
   /** `[main] check_commands`: undefined until read, null when the config has none. */
   private checkCommands: string[] | null | undefined;
   /** `[main] cost_limits`, lowest first, and when they were read. */
-  private limits: { at: number; values: number[] } | null = null;
+  private limits: { at: number; values: number[]; logo: LogoSettings } | null = null;
+  /** The total spent, sampled over the last minute: how fast the workspace is spending. */
+  private spending: RateSample[] = [];
   /** Tool names of MCP servers, by server definition; null when the server did not answer. */
   private readonly serverTools = new Map<string, { at: number; tools: string[] | null }>();
   /** Ids of the sessions whose files changed since their start, and when that was worked out. */
@@ -430,6 +470,10 @@ export class Workspace {
   private layoutOwed = false;
   /** A shown pane went away by itself; the next state request puts the layout right. */
   private layoutStale = false;
+  /** What the panes of the side columns want now (`sideWants`), as the last snapshot found it. */
+  private side: SideWants = NO_WANTS;
+  /** The wants a relayout was last asked for, so that one change asks once. */
+  private sideAsked = "";
   /** The main session's program has ended by itself; the workspace is stopped at the next `state`. */
   private mainExited = false;
   /** The shown agent that last had the focus. */
@@ -560,6 +604,8 @@ export class Workspace {
       this.waiting = [];
       this.layoutOwed = false;
       this.layoutStale = false;
+      this.side = NO_WANTS;
+      this.sideAsked = "";
       this.lastFocused = null;
       // Values saved "for the next agents of the role" belong to one run of the workspace.
       this.deps.store.setMeta(META_ROLE_RUN, null);
@@ -598,10 +644,23 @@ export class Workspace {
           env: { ...launch.env, ...this.paneEnv(id) },
           title: "main",
         },
+        under: STACKED.slice(0, 4).map(([, view, title]) => this.uiPane(view, title)),
         right: this.uiPane("agents", "agents"),
+        history: this.uiPane("history", "history"),
         feed: this.uiPane("feed", FEED_NAME),
       });
-      const frame: Frame = { top: panes.top, left: panes.left, right: panes.right, sizes };
+      const [usage = "", runs = "", runsDone = "", logo = ""] = panes.under;
+      const frame: Frame = {
+        top: panes.top,
+        left: panes.left,
+        right: panes.right,
+        usage,
+        runs,
+        runsDone,
+        logo,
+        history: panes.history,
+        sizes,
+      };
       this.deps.store.setMeta(META_FRAME, JSON.stringify(frame));
       this.deps.store.setMeta(META_FEED_PANE, panes.feed ?? null);
       this.insert(
@@ -1193,6 +1252,7 @@ export class Workspace {
       return;
     }
     this.layoutOwed = false;
+    if (STACKED.some(([pane]) => !frame[pane])) await this.stackFrame(frame, main.paneId);
     let shown = await this.shown();
     const planFor = (now: Shown) =>
       planLayout({
@@ -1201,6 +1261,7 @@ export class Workspace {
         feed: now.feed !== null,
         shell: now.shell !== null,
         agents: now.agents.map((agent) => agent.paneId),
+        side: this.side,
       });
     let plan = planFor(shown);
     if (!plan) return;
@@ -1217,8 +1278,13 @@ export class Workspace {
     const panes: LayoutPanes = {
       top: frame.top,
       left: frame.left,
+      usage: frame.usage,
+      runs: frame.runs,
+      runsDone: frame.runsDone,
+      logo: frame.logo,
       main: main.paneId,
       right: frame.right,
+      history: frame.history,
       ...(shown.feed ? { feed: shown.feed } : {}),
       ...(shown.shell ? { shell: shown.shell } : {}),
     };
@@ -1239,6 +1305,47 @@ export class Workspace {
       have[index] = pane;
     }
     await applyLayout(run, layoutString(plan, panes));
+  }
+
+  /**
+   * Gives a workspace started before the side columns were stacks the panes it lacks, and starts
+   * the status and the agents pane again, which still run the views that drew everything. The new
+   * panes are split from main, across and down in turn so that it stays large enough to split
+   * (docs/spikes.md, S18); the layout that follows puts each in its place. Never during a zoom:
+   * the caller has checked.
+   */
+  private async stackFrame(frame: Frame, main: string): Promise<void> {
+    const { run, store, projectRoot } = this.deps;
+    let across = false;
+    for (const [pane, view, title] of STACKED) {
+      if (frame[pane]) continue;
+      const command = this.uiPane(view, title);
+      const id = await run([
+        "split-window",
+        "-d",
+        across ? "-h" : "-v",
+        "-t",
+        main,
+        "-c",
+        projectRoot,
+        ...Object.entries(command.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "--",
+        ...command.argv,
+      ]);
+      await setTitle(run, id, title);
+      (frame as unknown as Record<string, string>)[pane] = id;
+      across = !across;
+    }
+    store.setMeta(META_FRAME, JSON.stringify(frame));
+    for (const [pane, view] of [
+      [frame.left, "status"],
+      [frame.right, "agents"],
+    ] as const) {
+      await respawnPane(run, { pane, cwd: projectRoot, command: this.uiPane(view, view) });
+    }
   }
 
   /** Moves the focus to a pane. That ends a zoom, so a layout that waited for it is applied. */
@@ -1521,15 +1628,85 @@ export class Workspace {
   /** `[main] cost_limits` as the config files are now, lowest first; none when they cannot be read. */
   private async costLimits(): Promise<number[]> {
     const now = this.now();
-    if (this.limits && now - this.limits.at < LIMITS_TTL_MS) return this.limits.values;
+    return (await this.costConfig(now)).values;
+  }
+
+  /** The limits and the logo's settings, read from the config files at most every two seconds. */
+  private async costConfig(now: number): Promise<{ values: number[]; logo: LogoSettings }> {
+    if (this.limits && now - this.limits.at < LIMITS_TTL_MS) return this.limits;
     let values: number[] = [];
+    let logo: LogoSettings = DEFAULT_LOGO;
     try {
-      values = sortedLimits((await this.deps.loadConfig()).main.cost_limits);
+      const config = await this.deps.loadConfig();
+      values = sortedLimits(config.main.cost_limits);
+      const [sweep, hot, blaze] = config.layout.logo_rates ?? DEFAULT_LOGO.rates;
+      logo = {
+        animate: config.layout.logo_animation ?? DEFAULT_LOGO.animate,
+        rates: [
+          sweep ?? DEFAULT_LOGO.rates[0],
+          hot ?? DEFAULT_LOGO.rates[1],
+          blaze ?? DEFAULT_LOGO.rates[2],
+        ],
+      };
     } catch {
       // A config that does not parse is reported by `config check`; there are no limits then.
     }
-    this.limits = { at: now, values };
-    return values;
+    this.limits = { at: now, values, logo };
+    return this.limits;
+  }
+
+  /** When the logo moves and whether the project's config says so. */
+  async logoInfo(): Promise<LogoInfo> {
+    this.limits = null;
+    const own = ownLayout("project", this.roleContext());
+    return {
+      ...(await this.costConfig(this.now())).logo,
+      project: own.logo_animation !== undefined || own.logo_rates !== undefined,
+    };
+  }
+
+  /**
+   * Changes when the logo moves: `[layout] logo_animation` and `logo_rates` in the personal
+   * config. The settings that are the built-in ones take their key away. No session is touched.
+   */
+  async setLogo(request: LogoRequest): Promise<LogoInfo> {
+    const info = await this.logoInfo();
+    if (info.project) {
+      throw new WorkspaceError(
+        "The project's config.toml sets these ([layout] logo_animation, logo_rates), which wins over your personal one. Change them there.",
+      );
+    }
+    const rates: unknown = request.rates ?? info.rates;
+    if (
+      !Array.isArray(rates) ||
+      rates.length !== 3 ||
+      rates.some(
+        (rate, index) =>
+          typeof rate !== "number" ||
+          !(rate > 0) ||
+          rate > 1000 ||
+          (index > 0 && rate <= (rates[index - 1] as number)),
+      )
+    ) {
+      throw new WorkspaceError(
+        "Give three rates in dollars a minute, each higher than the one before, such as 0.10, 0.50, 1.50.",
+      );
+    }
+    const animate = request.animate ?? info.animate;
+    if (typeof animate !== "boolean") throw new WorkspaceError("Say whether the logo moves.");
+    saveLayout(
+      {
+        logo_animation: animate === DEFAULT_LOGO.animate ? null : animate,
+        logo_rates: rates.join() === DEFAULT_LOGO.rates.join() ? null : (rates as number[]),
+      },
+      "logo effects",
+      "user",
+      this.roleContext(),
+      new Date(this.now()),
+    );
+    const after = await this.logoInfo();
+    this.changed("logo");
+    return after;
   }
 
   /** The limits on what is spent and whether the project's config sets them. */
@@ -2034,11 +2211,16 @@ export class Workspace {
     });
     const total = up && main ? this.spentThisSession(main.id) : null;
     const limits = total !== null ? await this.costLimits() : [];
+    const now = this.now();
+    if (total === null) this.spending = [];
+    else if (now - (this.spending.at(-1)?.at ?? 0) >= RATE_STEP_MS || this.spending.length === 0) {
+      this.spending = addSample(this.spending, now, total);
+    }
     const epoch = parseJson<{ at: number }>(store.getMeta(META_COST_EPOCH));
     const tally = up && main ? store.tallySince(epoch?.at ?? 0, TALLY_RECENT) : null;
     const usage = main ? this.usage.get(main.profile) : undefined;
 
-    return {
+    const state: WorkspaceState = {
       projectRoot,
       keyPrefix: this.deps.keyPrefix ?? DEFAULT_KEY_PREFIX,
       up,
@@ -2051,9 +2233,11 @@ export class Workspace {
             costs: {
               totalUsd: total,
               ...(limits.length > 0 ? { limits, crossed: crossedLimit(total, limits) } : {}),
+              perMinute: perMinute(this.spending, now),
             },
           }
         : {}),
+      ...(up && main ? { logo: (await this.costConfig(now)).logo } : {}),
       ...(usage && (usage.fiveHour || usage.sevenDay) ? { usage } : {}),
       ...(tally && tally.started > 0 ? { tally } : {}),
       questions,
@@ -2069,6 +2253,16 @@ export class Workspace {
       ...(store.countPendingProposals() > 0 ? { fixes: store.countPendingProposals() } : {}),
       ...(focused ? { focused } : {}),
     };
+    // The side panes are as tall as what they show: when that changes, the layout follows.
+    if (up && main) {
+      this.side = sideWants(state);
+      const key = wantsKey(this.side);
+      if (key !== this.sideAsked) {
+        this.sideAsked = key;
+        this.layoutStale = true;
+      }
+    }
+    return state;
   }
 
   private async requireUp(): Promise<WorkspaceState & { main: AgentInfo }> {
@@ -2318,6 +2512,18 @@ export class Workspace {
    * status pane's of ended workflow runs. Nothing is deleted: only the point from which they
    * are listed moves.
    */
+  /** Takes one ended agent out of the history; the others stay, and nothing is deleted. */
+  hideEnded(id: string): void {
+    this.deps.store.hideEnded(id);
+  }
+
+  /** An ended agent with its task and its whole report, for the history's popup. */
+  endedAgent(id: string): EndedAgent {
+    const agent = this.deps.store.endedAgent(id);
+    if (!agent) throw new WorkspaceError("That agent is not among the ended ones.");
+    return agent;
+  }
+
   clearHistory(of: "agents" | "runs"): void {
     this.deps.store.setMeta(
       of === "agents" ? META_HISTORY_CLEARED : META_RUNS_CLEARED,

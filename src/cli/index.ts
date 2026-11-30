@@ -395,6 +395,8 @@ async function main(argv: string[]): Promise<number> {
         "limits",
         "fixes",
         "questions",
+        "ended",
+        "logo",
         "menu",
       ] as const;
       const known = kinds.find((entry) => entry === kind);
@@ -405,12 +407,13 @@ async function main(argv: string[]): Promise<number> {
       return (await import("../ui/main.ts")).runWizard(known, projectRoot, selfArgv, rest[1]);
     }
     case "ui": {
-      const view = rest[0];
-      if (view !== "status" && view !== "agents" && view !== "topbar" && view !== "feed") {
-        console.error(`Usage: ${APP_NAME} ui <status|agents|topbar|feed>`);
+      const ui = await import("../ui/main.ts");
+      const view = ui.UI_VIEWS.find((entry) => entry === rest[0]);
+      if (!view) {
+        console.error(`Usage: ${APP_NAME} ui <${ui.UI_VIEWS.join("|")}>`);
         return 2;
       }
-      return (await import("../ui/main.ts")).runUi(view, projectRoot);
+      return ui.runUi(view, projectRoot);
     }
     case "daemon":
       await (await import("../daemon/main.ts")).runDaemon(projectRoot, selfArgv);

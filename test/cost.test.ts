@@ -195,4 +195,111 @@ describe("the store's cost rows", () => {
     expect(store.visibleWorkflowRuns(3, 701)).toEqual([]);
     store.close();
   });
+
+  test("an ended agent the user hid is out of the history, and nothing of it is deleted", () => {
+    const store = new Store(":memory:");
+    for (const [id, at] of [
+      ["a", 100],
+      ["b", 200],
+      ["c", 300],
+      ["live", 400],
+    ] as const) {
+      store.insertAgent(agent(id, at));
+    }
+    store.insertAgent(agent("main", 50, "main"));
+    store.setSpend("a", { base: 1, last: 0.5 });
+    store.setResultLine("a", "Done.");
+    store.markStopped("a", 500);
+    store.markStopped("b", 600);
+    store.markStopped("c", 700);
+    const listed = () => store.endedAgents(0, 10).map((row) => row.id);
+    expect(listed()).toEqual(["c", "b", "a"]);
+
+    store.hideEnded("b");
+    expect(listed()).toEqual(["c", "a"]);
+    // Again changes nothing, and the others keep their place, with a limit too.
+    store.hideEnded("b");
+    expect(listed()).toEqual(["c", "a"]);
+    expect(store.endedAgents(0, 1).map((row) => row.id)).toEqual(["c"]);
+    expect(store.endedAgents(500, 10).map((row) => row.id)).toEqual(["c"]);
+    // The row is still there, with what it cost: the cost report counts it as before.
+    expect(store.costRows(0).map((row) => row.id)).toContain("b");
+    expect(store.endedAgent("b")).toMatchObject({ id: "b", endedAt: 600 });
+
+    // Only an agent that has ended can be hidden: one that runs is listed when it ends.
+    store.hideEnded("live");
+    store.hideEnded("nobody");
+    store.markStopped("live", 800);
+    expect(listed()).toEqual(["live", "c", "a"]);
+    store.hideEnded("a");
+    store.hideEnded("c");
+    store.hideEnded("live");
+    expect(listed()).toEqual([]);
+    expect(store.endedAgent("a")).toMatchObject({ name: "a", costUsd: 1.5, result: "Done." });
+    store.close();
+  });
+
+  test("an ended agent is read with its task and the whole of what it reported", () => {
+    const store = new Store(":memory:");
+    const feed = (agentId: string, kind: string, body: string, at: number) =>
+      store.addFeed({
+        at,
+        kind,
+        agentId,
+        agentName: agentId,
+        refId: null,
+        refName: null,
+        title: body.split("\n")[0] ?? "",
+        body,
+        data: null,
+      } as Parameters<Store["addFeed"]>[0]);
+    store.insertAgent({ ...agent("dev", 100), task: "Fix the parser.\nThen run the tests." });
+    store.insertAgent(agent("quiet", 110));
+    store.insertAgent(agent("line", 120));
+    store.insertAgent(agent("live", 130));
+    store.insertAgent(agent("main", 50, "main"));
+    store.setSpend("dev", { base: 2, last: 0.25 });
+    store.setResultLine("dev", "Fixed.");
+    feed("dev", "recap", "Reading the parser.", 150);
+    feed("dev", "finish", "An earlier report.", 160);
+    feed("dev", "finish", "Fixed.\nThe parser took a tab for a space.\nAll tests pass.", 170);
+    feed("quiet", "finish", "Somebody else's report.", 180);
+    feed("dev", "message", "A note after the report.", 190);
+    store.setResultLine("line", "Only the first line is left.");
+    for (const [id, at] of [
+      ["dev", 500],
+      ["line", 600],
+      ["main", 700],
+    ] as const) {
+      store.markStopped(id, at);
+    }
+
+    // The newest report in the feed, whole; the list has its first line only.
+    expect(store.endedAgent("dev")).toEqual({
+      id: "dev",
+      name: "dev",
+      role: "developer",
+      task: "Fix the parser.\nThen run the tests.",
+      costUsd: 2.25,
+      endedAt: 500,
+      result: "Fixed.\nThe parser took a tab for a space.\nAll tests pass.",
+    });
+    expect(store.endedAgents(0, 10).find((row) => row.id === "dev")?.result).toBe("Fixed.");
+    // The feed has dropped the item, or never had one: the line the row keeps.
+    expect(store.endedAgent("line")).toMatchObject({
+      task: null,
+      costUsd: null,
+      result: "Only the first line is left.",
+    });
+    // Stopped without a report: no result, and not another agent's.
+    store.insertAgent(agent("silent", 140));
+    store.markStopped("silent", 800);
+    expect(store.endedAgent("silent")).toMatchObject({ task: null, result: null });
+    // Not an agent that still runs, not the main session, not an unknown id.
+    expect(store.endedAgent("live")).toBeNull();
+    expect(store.endedAgent("quiet")).toBeNull();
+    expect(store.endedAgent("main")).toBeNull();
+    expect(store.endedAgent("nobody")).toBeNull();
+    store.close();
+  });
 });

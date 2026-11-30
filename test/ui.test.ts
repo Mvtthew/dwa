@@ -1,13 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
 import { contextText } from "../src/shared/context.ts";
-import type { AgentInfo, WorkflowRunInfo, WorkspaceState } from "../src/shared/protocol.ts";
+import type {
+  AgentInfo,
+  EndedAgent,
+  WorkflowRunInfo,
+  WorkspaceState,
+} from "../src/shared/protocol.ts";
+import { HISTORY_FOOT, sideWants, wantsKey } from "../src/shared/side.ts";
+import { sideHeights } from "../src/tmux/plan.ts";
 import { createAgentsView } from "../src/ui/agents.ts";
+import { createHistoryView } from "../src/ui/history.ts";
 import {
   agentsRange,
   agentsSummary,
   bar,
   formatKey,
+  historyEntries,
+  historyLine,
   moveCursor,
   percentTone,
   statusModel,
@@ -21,10 +31,13 @@ import {
   workflowLine,
   wrapAll,
 } from "../src/ui/model.ts";
+import { createRunsView } from "../src/ui/runs.ts";
 import { createStatusView } from "../src/ui/status.ts";
 import { createTopbarView } from "../src/ui/topbar.ts";
+import { createUsageView } from "../src/ui/usage.ts";
+import type { Row } from "../src/ui/wizard.ts";
+import { endedScreen, type WizardApi } from "../src/ui/wizards.ts";
 
-const noActions = { run() {}, clearHistory() {}, version: "1.2.3" };
 const quiet = {
   toggle() {},
   openGroup() {},
@@ -35,8 +48,11 @@ const quiet = {
   questions() {},
   run() {},
   main() {},
-  clearHistory() {},
 };
+/** A runs pane whose clicks do nothing. */
+const noRuns = { open() {}, clear() {} };
+/** A history pane whose keys and clicks do nothing. */
+const noHistory = { report() {}, hide() {}, clear() {} };
 
 /** The rows that stand for running agents, without the main session's. */
 function agentRows(state: WorkspaceState): TreeRow[] {
@@ -291,7 +307,7 @@ describe("questions and messages", () => {
   });
 });
 
-describe("workflows in the status pane", () => {
+describe("workflow runs in their panes", () => {
   const step = {
     attempt: 1,
     dependsOn: [],
@@ -343,24 +359,39 @@ describe("workflows in the status pane", () => {
     });
   });
 
-  test("the pane draws them, and has no section without runs", async () => {
-    const harness = await createTestRenderer({ width: 30, height: 40 });
-    const view = createStatusView(harness.renderer, noActions);
-    view.update({ ...workspace([]), workflows: [run, { ...run, id: 2, state: "done" }] }, NOW);
-    await harness.renderOnce();
-    const frame = harness.captureCharFrame();
-    expect(frame).toContain("WORKFLOWS");
-    expect(frame).toMatch(/#3 feature\s+running/);
-    expect(frame).toContain("  ✓ explore");
-    expect(frame).toContain("  ◆ build needs you");
-    expect(frame).toContain("  ○ review");
-    expect(frame).toMatch(/HISTORY 1\s+clear/);
-    expect(frame).toMatch(/#2 feature\s+done/);
+  test("the runs in progress have a pane, the ended ones another, and each says when it is empty", async () => {
+    const state = { ...workspace([]), workflows: [run, { ...run, id: 2, state: "done" as const }] };
+    const draw = async (ended: boolean, shown: WorkspaceState) => {
+      const harness = await createTestRenderer({ width: 30, height: 40 });
+      createRunsView(harness.renderer, { ...noRuns, ended }).update(shown, NOW);
+      await harness.renderOnce();
+      const frame = harness.captureCharFrame();
+      harness.renderer.destroy();
+      return frame;
+    };
+    const running = await draw(false, state);
+    expect(running).toMatch(/#3 feature\s+running/);
+    expect(running).toContain("  ✓ explore");
+    expect(running).toContain("  ◆ build needs you");
+    expect(running).toContain("  ○ review");
+    // No title over them, and nothing of the run that has ended.
+    expect(running.split("\n")[0]).toMatch(/^ #3 feature\s+running/);
+    expect(running).not.toContain("#2 feature");
+    expect(running).not.toContain("ended");
 
-    view.update(workspace([]), NOW);
-    await harness.renderOnce();
-    expect(harness.captureCharFrame()).not.toContain("WORKFLOWS");
-    harness.renderer.destroy();
+    const ended = await draw(true, state);
+    expect(ended.split("\n")[0]).toMatch(/^ 1 ended\s+clear $/);
+    expect(ended).toMatch(/#2 feature\s+done/);
+    expect(ended).not.toContain("#3 feature");
+    expect(ended).not.toContain("explore");
+
+    expect((await draw(false, workspace([]))).trim()).toBe("no runs");
+    expect((await draw(true, workspace([]))).trim()).toBe("no ended runs");
+    // A run that has ended is not "no runs" in progress, and the other way round.
+    expect((await draw(false, { ...state, workflows: state.workflows.slice(1) })).trim()).toBe(
+      "no runs",
+    );
+    expect((await draw(true, { ...state, workflows: [run] })).trim()).toBe("no ended runs");
   });
 });
 
@@ -421,19 +452,123 @@ describe("panes", () => {
 
   test("the status pane shows the status alone, and a click on it does nothing", async () => {
     const harness = await setup(30, 50);
-    const pressed: [string, string | undefined][] = [];
-    const view = createStatusView(harness.renderer, {
-      run: (action, subject) => pressed.push([action, subject]),
-      clearHistory() {},
-      version: "1.2.3",
-    });
+    const view = createStatusView(harness.renderer);
     view.update(workspace([], { detail: "I have started a reviewer agent on this branch." }), NOW);
     await harness.renderOnce();
     const lines = harness.captureCharFrame().split("\n");
+    expect(lines[0]?.trim()).toBe("MAIN");
     expect(lines[1]?.trim()).toBe("○ idle");
-    expect(lines[2]).toContain("model N/A");
+    expect(lines[2]).toContain("model N/A · cost N/A");
+    expect(lines[3]?.trim()).toBe("profile me");
+    // Nothing else: what the session said, the meters, the runs and the logo are elsewhere.
+    expect(lines.slice(4).join("").trim()).toBe("");
     await harness.mockMouse.click(4, 1);
-    expect(pressed).toEqual([]);
+    await harness.renderOnce();
+    expect(harness.captureCharFrame().split("\n").slice(0, 4)).toEqual(lines.slice(0, 4));
+  });
+
+  test("the status pane follows the shown agent, with its cost beside everyone's, and names who waits", async () => {
+    const harness = await setup(30, 20);
+    const view = createStatusView(harness.renderer);
+    view.update(
+      {
+        ...workspace(
+          [
+            agent("dev", {
+              open: true,
+              activity: "needs_user",
+              detail: "permission: Bash",
+              profile: "work",
+              telemetry: { ...telemetry, costUsd: 0.25 },
+            }),
+            agent("rev", { activity: "needs_user" }),
+          ],
+          { telemetry },
+        ),
+        costs: { totalUsd: 3.5 },
+      },
+      NOW,
+    );
+    await harness.renderOnce();
+    const lines = harness
+      .captureCharFrame()
+      .trimEnd()
+      .split("\n")
+      .map((line) => line.trim());
+    expect(lines).toEqual([
+      "DEV",
+      "◆ needs you",
+      "Opus 5.5",
+      "$0.25 own · $3.50 all agents",
+      "profile work",
+      "",
+      "NEEDS YOU",
+      "◆ dev",
+      "permission: Bash",
+      "◆ rev",
+    ]);
+
+    // A workspace that is not running, and a message in place of everything.
+    view.update({ ...workspace([]), up: false, main: null }, NOW);
+    await harness.renderOnce();
+    expect(
+      harness
+        .captureCharFrame()
+        .trim()
+        .split(/\s*\n\s*/),
+    ).toEqual(["MAIN", "not running"]);
+    view.showMessage("The daemon is not running.");
+    await harness.renderOnce();
+    expect(harness.captureCharFrame()).toContain("The daemon is not running.");
+  });
+
+  test("the usage pane has the meters: context, cost against its limit, the account's limits", async () => {
+    const harness = await setup(30, 20);
+    const view = createUsageView(harness.renderer);
+    const rows = async () => {
+      await harness.renderOnce();
+      return harness
+        .captureCharFrame()
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.trimEnd());
+    };
+    view.update(workspace([], { telemetry }), NOW);
+    let lines = await rows();
+    expect(lines).toHaveLength(7);
+    expect(lines[0]).toMatch(/^ context\s+41%\/200k$/);
+    expect(lines[1]).toMatch(/^ ━+─+$/);
+    expect(lines[1]).toHaveLength(29);
+    expect(lines[2]).toBe("");
+    expect(lines[3]).toMatch(/^ 5 hours {2}in 2h 5m\s+19%$/);
+    expect(lines[5]).toMatch(/^ 7 days {2}in 2d 14h\s+92%$/);
+    // Nearly all of it in use: the bar is nearly full.
+    expect((lines[6]?.match(/━/g) ?? []).length).toBeGreaterThan(24);
+
+    // With a limit on the cost, what was spent stands against it, under the context.
+    view.update(
+      {
+        ...workspace([agent("dev", { open: true })], { telemetry }),
+        costs: { totalUsd: 1, limits: [5, 10] },
+      },
+      NOW,
+    );
+    lines = await rows();
+    expect(lines).toHaveLength(9);
+    // Always the main session's context, whoever is shown.
+    expect(lines[0]).toMatch(/^ main context\s+41%\/200k$/);
+    expect(lines[2]).toMatch(/^ cost\s+\$1\.00 \/ \$5$/);
+    expect(lines[4]).toBe("");
+    expect(lines[5]).toMatch(/^ 5 hours/);
+
+    // Nothing reported: said, never guessed.
+    view.update(workspace([]), NOW);
+    lines = await rows();
+    expect(lines[0]).toMatch(/^ context\s+N\/A$/);
+    expect(lines[3]).toMatch(/^ 5 hours\s+N\/A$/);
+    expect(lines[5]).toMatch(/^ 7 days\s+N\/A$/);
+    view.showMessage("The daemon is not running.");
+    expect((await rows()).join("").trim()).toBe("The daemon is not running.");
   });
 
   test("an empty list says how to start an agent", async () => {
@@ -509,37 +644,19 @@ describe("panes", () => {
     expect(opened).toEqual(["id-b"]);
   });
 
-  test("the name is drawn large over the version where the pane has room for it", async () => {
-    const draw = async (width: number, height: number) => {
-      const harness = await setup(width, height);
-      createStatusView(harness.renderer, noActions).update(workspace([]), NOW);
-      await harness.renderOnce();
-      const rows = harness.captureCharFrame().trimEnd().split("\n");
-      await dispose?.();
-      dispose = undefined;
-      return rows.map((row) => row.trimEnd());
-    };
-    const roomy = await draw(30, 50);
-    expect(roomy.slice(-2)).toEqual([" │____╱  ╲_╱╲_╱_╱   ╲_╲", " dwa 1.2.3"]);
-    expect(roomy.at(-6)).toBe("  ______        ___");
-    // Too narrow or too short: the version alone, and the text above stays.
-    for (const rows of [await draw(20, 50), await draw(30, 18)]) {
-      expect(rows.at(-1)).toBe(" dwa 1.2.3");
-      expect(rows.join("\n")).not.toContain("╲_╲");
-      expect(rows.join("\n")).toContain("USAGE");
-    }
-  });
-
   test("the status pane has no shortcut buttons: they are in the top bar", async () => {
     const harness = await setup(30, 42);
-    const view = createStatusView(harness.renderer, noActions);
+    const view = createStatusView(harness.renderer);
     view.update(workspace([agent("dev")]), NOW);
     await harness.renderOnce();
     const frame = harness.captureCharFrame();
     for (const gone of ["▸ Workflows  w", "▸ Detach  d", "shortcuts  ctrl+q, then"]) {
       expect(frame).not.toContain(gone);
     }
-    expect(frame).toContain("dwa 1.2.3");
+    // Nor the sections that have a pane of their own now.
+    for (const moved of ["USAGE", "WORKFLOWS", "HISTORY", "context", "5 hours", "dwa 1.2.3"]) {
+      expect(frame).not.toContain(moved);
+    }
   });
 
   test("more rows than fit show a range and scroll to the cursor", async () => {
@@ -768,7 +885,7 @@ describe("the agents pane as a tree", () => {
   });
 });
 
-describe("clicking lines of the status pane", () => {
+describe("clicking lines of the runs pane", () => {
   const step = {
     attempt: 1,
     dependsOn: [],
@@ -800,16 +917,17 @@ describe("clicking lines of the status pane", () => {
 
   test("a run and a step open that run, other lines nothing", async () => {
     const harness = await createTestRenderer({ width: 30, height: 50 });
-    const pressed: [string, string | undefined][] = [];
-    const view = createStatusView(harness.renderer, {
-      run: (action, subject) => pressed.push([action, subject]),
-      clearHistory() {},
-      version: "1.2.3",
+    const pressed: number[] = [];
+    let cleared = 0;
+    const view = createRunsView(harness.renderer, {
+      ended: false,
+      open: (runId) => pressed.push(runId),
+      clear: () => cleared++,
     });
     view.update(
       {
         ...workspace([agent("dev")]),
-        workflows: [run],
+        workflows: [run, { ...run, id: 4, name: "docs" }],
         questions: [question],
         inbox: [{ id: 1, from: "dev", body: "The fix is ready for review.", createdAt: NOW }],
       },
@@ -817,41 +935,50 @@ describe("clicking lines of the status pane", () => {
     );
     await harness.renderOnce();
     const lines = harness.captureCharFrame().split("\n");
-    const click = async (part: string) => {
+    const click = async (part: string, x = 4) => {
       const row = lines.findIndex((line) => line.includes(part));
       expect(row).toBeGreaterThan(-1);
-      await harness.mockMouse.click(4, row);
+      await harness.mockMouse.click(x, row);
       await harness.renderOnce();
     };
     await click("#3 feature");
     await click("● build");
-    await click("USAGE");
+    await click("#4 docs");
+    // The runs in progress have no title: their first line is a run, at its right end too.
+    await click("#3 feature", 27);
+    // Under the last line there is nothing to open.
+    await harness.mockMouse.click(4, 10);
+    await harness.mockMouse.click(4, 49);
     harness.renderer.destroy();
-    expect(pressed).toEqual([
-      ["design", "run:3"],
-      ["design", "run:3"],
-    ]);
+    expect(pressed).toEqual([3, 3, 4, 3]);
+    expect(cleared).toBe(0);
   });
 
   test("after a message replaced the text nothing is clickable", async () => {
-    const harness = await createTestRenderer({ width: 30, height: 50 });
-    const pressed: string[] = [];
-    const view = createStatusView(harness.renderer, {
-      run: (action) => pressed.push(action),
-      clearHistory() {},
-      version: "1.2.3",
-    });
-    view.update({ ...workspace([agent("dev")]), workflows: [run], questions: [question] }, NOW);
-    await harness.renderOnce();
-    const row = harness
-      .captureCharFrame()
-      .split("\n")
-      .findIndex((line) => line.includes("#3 feature"));
-    view.showMessage("The daemon is not running.");
-    await harness.renderOnce();
-    await harness.mockMouse.click(4, row);
-    harness.renderer.destroy();
-    expect(pressed).toEqual([]);
+    for (const ended of [false, true]) {
+      const harness = await createTestRenderer({ width: 30, height: 50 });
+      const pressed: string[] = [];
+      const view = createRunsView(harness.renderer, {
+        ended,
+        open: (runId) => pressed.push(`open ${runId}`),
+        clear: () => pressed.push("clear"),
+      });
+      const shown = { ...run, state: ended ? ("done" as const) : run.state };
+      view.update({ ...workspace([agent("dev")]), workflows: [shown], questions: [question] }, NOW);
+      await harness.renderOnce();
+      const row = harness
+        .captureCharFrame()
+        .split("\n")
+        .findIndex((line) => line.includes("#3 feature"));
+      view.showMessage("The daemon is not running.");
+      await harness.renderOnce();
+      expect(harness.captureCharFrame().trim()).toBe("The daemon is not running.");
+      await harness.mockMouse.click(4, row);
+      // Not the title's "clear" either, which was on the first line.
+      await harness.mockMouse.click(27, 0);
+      harness.renderer.destroy();
+      expect(pressed).toEqual([]);
+    }
   });
 });
 
@@ -979,15 +1106,16 @@ describe("the history and the tools of a session", () => {
     plugins: [],
     memory: false,
   };
+  const fixed = {
+    id: "g2",
+    name: "fix",
+    role: "developer",
+    result: "Fixed the parser.",
+    costUsd: 1.5,
+    endedAt: 2,
+  };
   const history = [
-    {
-      id: "g2",
-      name: "fix",
-      role: "developer",
-      result: "Fixed the parser.",
-      costUsd: 1.5,
-      endedAt: 2,
-    },
+    fixed,
     { id: "g1", name: "scout", role: null, result: null, costUsd: null, endedAt: 1 },
   ];
 
@@ -1004,27 +1132,68 @@ describe("the history and the tools of a session", () => {
     expect(row?.tools).toEqual({ used: 1, total: 2 });
   });
 
-  test("the ended agents come under the tree with what each cost", () => {
-    const rows = tree({ ...workspace([agent("a")]), history });
-    const past = rows.filter((row) => row.kind === "history" || row.kind === "history-head");
-    expect(past.map((row) => row.key)).toEqual(["history", "gone:g2", "gone:g1"]);
-    expect(past.map((row) => drawn(row, 26))).toEqual([
-      ["", "HISTORY 2            clear"],
-      ["✓ fix  developer     $1.50"],
-      ["– scout"],
+  test("the ended agents are the history's entries, and no rows of the tree", () => {
+    const state = { ...workspace([agent("a")]), history };
+    const entries = historyEntries(state);
+    expect(entries.map((entry) => [entry.id, entry.name, entry.role, entry.cost])).toEqual([
+      ["g2", "fix", "developer", "$1.50"],
+      ["g1", "scout", null, null],
     ]);
-    // They are not counted among the agents.
+    expect(entries.map((entry) => [entry.style.glyph, entry.detail])).toEqual([
+      ["✓", "Fixed the parser."],
+      ["–", null],
+    ]);
+    // A role equal to the name is not said twice.
+    const same = { ...fixed, id: "g3", name: "developer" };
+    expect(historyEntries({ ...state, history: [same] })[0]?.role).toBeNull();
+    expect(historyEntries(workspace([agent("a")]))).toEqual([]);
+
+    // They are not rows of the agents pane and are not counted among the agents.
+    const rows = tree(state);
+    expect(rows.map((row) => row.key)).toEqual(tree(workspace([agent("a")])).map((row) => row.key));
+    expect(rows.map((row) => row.kind)).toEqual(["main", "agent"]);
     expect(agentsRange(rows, 0, 40)).toBe("AGENTS 1");
-    expect(tree(workspace([agent("a")])).some((row) => row.kind === "history-head")).toBe(false);
   });
 
-  test("the pane clears the history after asking, and opens the tools at a click", async () => {
+  test("a line of the history has the name and role at the left, the cost at the right", () => {
+    const [fix, scout] = historyEntries({ ...workspace([]), history });
+    const line = (entry: typeof fix, width: number) =>
+      entry
+        ? historyLine(entry, width)
+            .map((seg) => seg.text)
+            .join("")
+        : "";
+    expect(line(fix, 26)).toBe("✓ fix  developer     $1.50");
+    expect(line(scout, 26)).toBe("– scout");
+    // Narrower, the role is cut and then left out; the cost stays whole.
+    expect(line(fix, 18)).toBe("✓ fix  deve… $1.50");
+    expect(line(fix, 12)).toBe("✓ fix  $1.50");
+    expect(line(fix, 9)).toBe("✓ … $1.50");
+    for (const width of [8, 10, 14, 20, 26, 32, 46]) {
+      for (const entry of [fix, scout]) {
+        expect(line(entry, width).length).toBeLessThanOrEqual(width);
+      }
+      expect(line(fix, width).endsWith("$1.50")).toBe(true);
+    }
+    const long = historyEntries({
+      ...workspace([]),
+      history: [{ ...fixed, id: "g4", name: "a-very-long-agent-name-indeed", costUsd: null }],
+    })[0];
+    expect(line(long, 20)).toBe("✓ a-very-long-agent…");
+    // Every part is dimmed: these agents are gone.
+    expect(
+      historyLine(fix as NonNullable<typeof fix>, 26).filter((seg) => seg.text.trim()),
+    ).toEqual([
+      { text: "✓ fix  developer", dim: true },
+      { text: "$1.50", dim: true },
+    ]);
+  });
+
+  test("the agents pane has no history: its tools open at a click and c does nothing", async () => {
     const harness = await createTestRenderer({ width: 34, height: 30 });
-    let cleared = 0;
     const tooled: string[] = [];
     const view = createAgentsView(harness.renderer, {
       ...quiet,
-      clearHistory: () => cleared++,
       tools: (id) => tooled.push(id),
     });
     view.update(
@@ -1032,9 +1201,10 @@ describe("the history and the tools of a session", () => {
       NOW,
     );
     await harness.renderOnce();
-    let lines = harness.captureCharFrame().split("\n");
-    expect(lines.some((line) => line.includes("HISTORY 2") && line.includes("clear"))).toBe(true);
-    expect(lines.some((line) => line.includes("✓ fix") && line.includes("$1.50"))).toBe(true);
+    const lines = harness.captureCharFrame().split("\n");
+    for (const gone of ["HISTORY", "ended", "✓ fix", "scout", "clear"]) {
+      expect(lines.some((line) => line.includes(gone))).toBe(false);
+    }
 
     const button = lines.findIndex((line) => line.includes("tools (1/2)"));
     expect(button).toBeGreaterThan(-1);
@@ -1043,29 +1213,11 @@ describe("the history and the tools of a session", () => {
 
     harness.mockInput.pressKey("c");
     await harness.renderOnce();
-    expect(harness.captureCharFrame()).toContain("Clear the history");
-    harness.mockInput.pressKey("n");
-    expect(cleared).toBe(0);
-    // A click on the title asks the same.
-    await harness.mockMouse.click(
-      4,
-      lines.findIndex((line) => line.includes("HISTORY 2")),
-    );
-    harness.mockInput.pressKey("y");
-    expect(cleared).toBe(1);
-
-    // An ended agent's report is shown under the list when it is chosen.
-    await harness.mockMouse.click(
-      4,
-      lines.findIndex((line) => line.includes("✓ fix")),
-    );
-    await harness.renderOnce();
-    lines = harness.captureCharFrame().split("\n");
-    expect(lines.some((line) => line.includes("Fixed the parser."))).toBe(true);
+    expect(harness.captureCharFrame()).not.toContain("Clear the history");
     harness.renderer.destroy();
   });
 
-  test("the status pane lists the ended runs with their cost, each a line that opens into its steps", async () => {
+  test("the ended runs are a line each with their cost, and a click opens the run", async () => {
     const step = {
       attempt: 1,
       dependsOn: [],
@@ -1104,66 +1256,543 @@ describe("the history and the tools of a session", () => {
       [4, "$2.25", 0],
       [3, "$2.25", 0],
     ]);
-    expect(statusModel(state, NOW, new Set([3])).history.map((line) => line.steps.length)).toEqual([
-      0, 1,
-    ]);
 
-    const harness = await createTestRenderer({ width: 30, height: 50 });
-    let cleared = 0;
-    const opened: (string | undefined)[] = [];
-    const view = createStatusView(harness.renderer, {
-      ...noActions,
-      run: (_action, subject) => opened.push(subject),
-      clearHistory: () => cleared++,
+    const pane = async (ended: boolean) => {
+      const harness = await createTestRenderer({ width: 30, height: 20 });
+      const calls: string[] = [];
+      const view = createRunsView(harness.renderer, {
+        ended,
+        open: (runId) => calls.push(`run:${runId}`),
+        clear: () => calls.push("clear"),
+      });
+      view.update(state, NOW);
+      const frame = async () => {
+        await harness.renderOnce();
+        return harness.captureCharFrame().split("\n");
+      };
+      return { harness, view, calls, frame };
+    };
+
+    // In progress: the run with what it cost so far, and its steps with theirs.
+    const going = await pane(false);
+    let lines = await going.frame();
+    expect(lines[0]).toMatch(/^ #5 feature\s+\$0\.50 running $/);
+    expect(lines[1]).toMatch(/^ {3}● build\s+\$0\.50 $/);
+    expect(lines.slice(2).join("").trim()).toBe("");
+    await going.harness.mockMouse.click(4, 0);
+    await going.harness.mockMouse.click(4, 1);
+    await going.harness.mockMouse.click(4, 2);
+    expect(going.calls).toEqual(["run:5", "run:5"]);
+    going.harness.renderer.destroy();
+
+    // Ended: a title that counts them, then a line each, the newest first, and no steps.
+    const ended = await pane(true);
+    lines = await ended.frame();
+    expect(lines[0]).toMatch(/^ 2 ended\s+clear $/);
+    expect(lines[1]).toMatch(/^ #4 feature\s+\$2\.25 done $/);
+    expect(lines[2]).toMatch(/^ #3 feature\s+\$2\.25 failed $/);
+    expect(lines.slice(3).join("").trim()).toBe("");
+    // A click on a run opens it in the designer; its steps are not shown in place.
+    await ended.harness.mockMouse.click(4, 1);
+    expect(ended.calls).toEqual(["run:4"]);
+    ended.view.update(structuredClone(state), NOW + 1000);
+    lines = await ended.frame();
+    expect(lines.some((line) => /build|▸|▾/.test(line))).toBe(false);
+    expect(lines[2]).toMatch(/^ #3 feature/);
+    await ended.harness.mockMouse.click(20, 2);
+    expect(ended.calls).toEqual(["run:4", "run:3"]);
+    // Only the word at the right of the title clears.
+    await ended.harness.mockMouse.click(3, 0);
+    await ended.harness.mockMouse.click(15, 0);
+    expect(ended.calls).toEqual(["run:4", "run:3"]);
+    await ended.harness.mockMouse.click(lines[0]?.indexOf("clear") ?? 0, 0);
+    await ended.harness.mockMouse.click((lines[0]?.indexOf("clear") ?? 0) + 4, 0);
+    expect(ended.calls).toEqual(["run:4", "run:3", "clear", "clear"]);
+    ended.harness.renderer.destroy();
+  });
+});
+
+describe("the history pane", () => {
+  const gone = (
+    id: string,
+    name: string,
+    result: string | null,
+    costUsd: number | null = null,
+  ) => ({
+    id,
+    name,
+    role: null,
+    result,
+    costUsd,
+    endedAt: 1,
+  });
+  const history = [
+    { ...gone("g3", "fix", "Fixed the parser.", 1.5), role: "developer" },
+    gone("g2", "scout", null),
+    gone(
+      "g1",
+      "docs",
+      "Wrote the page about the layout of the panes and where each one goes.",
+      0.25,
+    ),
+  ];
+
+  async function setup(width = 34, height = 14) {
+    const harness = await createTestRenderer({ width, height });
+    const calls: string[] = [];
+    const view = createHistoryView(harness.renderer, {
+      report: (id) => calls.push(`report ${id}`),
+      hide: (id) => calls.push(`hide ${id}`),
+      clear: () => calls.push("clear"),
     });
-    view.update(state, NOW);
-    const frame = async () => {
+    const lines = async () => {
       await harness.renderOnce();
       return harness.captureCharFrame().split("\n");
     };
-    let lines = await frame();
-    expect(lines.some((line) => /#5 feature\s+\$0\.50 running/.test(line))).toBe(true);
-    expect(lines.some((line) => /● build\s+\$0\.50/.test(line))).toBe(true);
-    expect(lines.some((line) => /▸ #4 feature\s+\$2\.25 done/.test(line))).toBe(true);
-    expect(lines.some((line) => /✓ build/.test(line))).toBe(false);
-    expect(lines.some((line) => /▸ #3 feature\s+\$2\.25 failed/.test(line))).toBe(true);
+    const text = async () => (await lines()).join(" ").replace(/\s+/g, " ");
+    return { harness, view, calls, lines, text };
+  }
 
-    // A click on an ended run shows its steps and opens nothing; a step opens the run.
-    await harness.mockMouse.click(
-      4,
-      lines.findIndex((line) => line.includes("#4 feature")),
-    );
-    lines = await frame();
-    expect(lines.some((line) => /▾ #4 feature/.test(line))).toBe(true);
-    expect(lines.some((line) => /▸ #3 feature/.test(line))).toBe(true);
-    const stepLine = lines.findIndex((line) => /✓ build\s+\$2\.25/.test(line));
-    expect(stepLine).toBeGreaterThan(-1);
-    expect(opened).toEqual([]);
-    await harness.mockMouse.click(4, stepLine);
-    expect(opened).toEqual(["run:4"]);
-    // It stays open when the state comes again, and closes at the next click.
-    view.update(structuredClone(state), NOW + 1000);
-    lines = await frame();
-    expect(lines.some((line) => /▾ #4 feature/.test(line))).toBe(true);
-    await harness.mockMouse.click(
-      4,
-      lines.findIndex((line) => line.includes("#4 feature")),
-    );
-    lines = await frame();
-    expect(lines.some((line) => /▸ #4 feature/.test(line))).toBe(true);
-    expect(lines.some((line) => /✓ build/.test(line))).toBe(false);
-    // A run in progress opens at a click on its name, as before.
-    await harness.mockMouse.click(
-      4,
-      lines.findIndex((line) => line.includes("#5 feature")),
-    );
-    expect(opened).toEqual(["run:4", "run:5"]);
-    const title = lines.findIndex((line) => line.includes("HISTORY 2"));
-    // Only the word at the right clears.
-    await harness.mockMouse.click(3, title);
-    expect(cleared).toBe(0);
-    await harness.mockMouse.click(lines[title]?.indexOf("clear") ?? 0, title);
-    expect(cleared).toBe(1);
+  test("lists the ended agents under a title, with the chosen one's result and the keys", async () => {
+    const { harness, view, lines } = await setup();
+    view.update({ ...workspace([]), history }, NOW);
+    const rows = await lines();
+    expect(rows[0]).toMatch(/^ 3 ended\s+clear $/);
+    expect(rows[1]).toMatch(/^ ▌ ✓ fix {2}developer\s+\$1\.50 $/);
+    expect(rows[2]).toMatch(/^ {3}– scout\s*$/);
+    expect(rows[3]).toMatch(/^ {3}✓ docs\s+\$0\.25 $/);
+    // The last rows are the chosen one's: what it reported, then the keys, whole.
+    const foot = rows
+      .slice(4)
+      .map((row) => row.trim())
+      .filter(Boolean);
+    expect(foot[0]).toBe("Fixed the parser.");
+    expect(foot.slice(1).join(" ")).toBe("enter: report · h: hide · c: clear");
+    expect(rows.slice(0, 14).at(-1)?.trim()).toBe(foot.at(-1) ?? "");
     harness.renderer.destroy();
+  });
+
+  test("keys move the cursor, open the report and hide the chosen agent", async () => {
+    const { harness, view, calls, lines, text } = await setup();
+    view.update({ ...workspace([]), history }, NOW);
+    await lines();
+    harness.mockInput.pressKey("k");
+    harness.mockInput.pressEnter();
+    harness.mockInput.pressKey("j");
+    let rows = await lines();
+    expect(rows[1]).toMatch(/^ {3}✓ fix/);
+    expect(rows[2]).toMatch(/^ ▌ – scout/);
+    // One that was stopped has no result to show.
+    expect(await text()).toContain("stopped without a report");
+    harness.mockInput.pressEnter();
+    harness.mockInput.pressKey("h");
+    harness.mockInput.pressKey("j");
+    harness.mockInput.pressKey("j");
+    harness.mockInput.pressKey("j");
+    rows = await lines();
+    expect(rows[3]).toMatch(/^ ▌ ✓ docs/);
+    // A long result is cut to two rows; the report has all of it.
+    const shown = await text();
+    expect(shown).toContain("Wrote the page about the layout");
+    expect(shown).not.toContain("each one goes.");
+    harness.mockInput.pressKey("h");
+    harness.mockInput.pressEnter();
+    expect(calls).toEqual(["report g3", "report g2", "hide g2", "hide g1", "report g1"]);
+
+    // The cursor stays on the same agent when another leaves the list or a new one ends.
+    view.update(
+      { ...workspace([]), history: [history[0], history[2]].flatMap((e) => (e ? [e] : [])) },
+      NOW,
+    );
+    rows = await lines();
+    expect(rows[0]).toMatch(/^ 2 ended\s+clear $/);
+    expect(rows[2]).toMatch(/^ ▌ ✓ docs/);
+    view.update({ ...workspace([]), history: [gone("g4", "new", "Done."), ...history] }, NOW);
+    rows = await lines();
+    expect(rows[0]).toMatch(/^ 4 ended/);
+    expect(rows[4]).toMatch(/^ ▌ ✓ docs/);
+    // Its own leaving puts the cursor on what took its place.
+    view.update({ ...workspace([]), history: history.slice(0, 2) }, NOW);
+    rows = await lines();
+    expect(rows[2]).toMatch(/^ ▌ – scout/);
+    harness.mockInput.pressKey("h");
+    expect(calls.at(-1)).toBe("hide g2");
+    harness.renderer.destroy();
+  });
+
+  test("a click on a row opens that agent's report", async () => {
+    const { harness, view, calls, lines } = await setup();
+    view.update({ ...workspace([]), history }, NOW);
+    await lines();
+    await harness.mockMouse.click(6, 3);
+    await harness.mockMouse.click(30, 2);
+    const rows = await lines();
+    expect(rows[2]).toMatch(/^ ▌ – scout/);
+    // The rows under the list are not an agent.
+    await harness.mockMouse.click(6, 6);
+    await harness.mockMouse.click(6, 13);
+    expect(calls).toEqual(["report g1", "report g2"]);
+    harness.renderer.destroy();
+  });
+
+  test("clearing asks first, by c or a click on the word, and only y does it", async () => {
+    const { harness, view, calls, lines, text } = await setup();
+    view.update({ ...workspace([]), history }, NOW);
+    const rows = await lines();
+    harness.mockInput.pressKey("c");
+    expect(await text()).toContain("Clear the history of ended agents? y: yes · any other key: no");
+    // Any other key is the answer no, and nothing else.
+    harness.mockInput.pressKey("h");
+    expect(await text()).not.toContain("Clear the history");
+    expect(calls).toEqual([]);
+    harness.mockInput.pressKey("c");
+    harness.mockInput.pressKey("y");
+    expect(calls).toEqual(["clear"]);
+    expect(await text()).toContain("enter: report");
+
+    // Only the word at the right of the title asks.
+    await harness.mockMouse.click(3, 0);
+    expect(await text()).not.toContain("Clear the history");
+    await harness.mockMouse.click(rows[0]?.indexOf("clear") ?? 0, 0);
+    expect(await text()).toContain("Clear the history of ended agents?");
+    // The state coming again does not take the question away.
+    view.update({ ...workspace([]), history: structuredClone(history) }, NOW + 500);
+    expect(await text()).toContain("Clear the history of ended agents?");
+    harness.mockInput.pressKey("y");
+    expect(calls).toEqual(["clear", "clear"]);
+    // A click on a row while it asks is an answer no and opens the report.
+    harness.mockInput.pressKey("c");
+    await harness.mockMouse.click(6, 1);
+    expect(await text()).not.toContain("Clear the history");
+    harness.mockInput.pressKey("y");
+    expect(calls).toEqual(["clear", "clear", "report g3"]);
+    harness.renderer.destroy();
+  });
+
+  test("an empty history says so, and has nothing to act on", async () => {
+    const { harness, view, calls, lines, text } = await setup(34, 6);
+    view.update(workspace([]), NOW);
+    expect((await lines()).join("").trim()).toBe("no ended agents");
+    for (const key of ["j", "k", "h", "c", "y"]) harness.mockInput.pressKey(key);
+    harness.mockInput.pressEnter();
+    await harness.mockMouse.click(30, 0);
+    harness.mockInput.pressKey("y");
+    expect(calls).toEqual([]);
+    expect((await lines()).join("").trim()).toBe("no ended agents");
+
+    // A question that was open when the list emptied is gone with it.
+    view.update({ ...workspace([]), history }, NOW);
+    harness.mockInput.pressKey("c");
+    view.update(workspace([]), NOW);
+    view.update({ ...workspace([]), history }, NOW);
+    harness.mockInput.pressKey("y");
+    expect(calls).toEqual([]);
+    expect(await text()).toContain("3 ended");
+
+    view.showMessage("The daemon is not running.");
+    expect((await lines()).join("").trim()).toBe("The daemon is not running.");
+    harness.mockInput.pressKey("h");
+    harness.mockInput.pressEnter();
+    expect(calls).toEqual([]);
+    harness.renderer.destroy();
+  });
+
+  test("a list longer than the pane scrolls to the cursor, and the title counts them all", async () => {
+    const { harness, view, calls, lines } = await setup(34, 10);
+    const many = Array.from({ length: 12 }, (_, i) => gone(`m${i + 1}`, `agent${i + 1}`, "Done."));
+    view.update({ ...workspace([]), history: many }, NOW);
+    let rows = await lines();
+    expect(rows[0]).toMatch(/^ 12 ended\s+clear $/);
+    expect(rows.join("\n")).toContain("agent1 ");
+    expect(rows.join("\n")).not.toContain("agent12");
+    // The title and the rows of the chosen one keep their place.
+    expect(rows.slice(1).join(" ").replace(/\s+/g, " ")).toContain(
+      "Done. enter: report · h: hide · c: clear",
+    );
+    for (let i = 0; i < 11; i++) harness.mockInput.pressKey("j");
+    view.update({ ...workspace([]), history: many }, NOW);
+    rows = await lines();
+    expect(rows[0]).toMatch(/^ 12 ended/);
+    expect(rows.some((row) => /▌ ✓ agent12/.test(row))).toBe(true);
+    harness.mockInput.pressEnter();
+    expect(calls).toEqual(["report m12"]);
+    harness.renderer.destroy();
+  });
+});
+
+describe("the report of an ended agent", () => {
+  const ended: EndedAgent = {
+    id: "g2",
+    name: "fix",
+    role: "developer",
+    task: "Fix the parser.\nThen run the tests.",
+    result: "Fixed.\nThe parser took a tab for a space.",
+    costUsd: 1.5,
+    endedAt: NOW - 5 * 60_000,
+  };
+  function api(agent: EndedAgent) {
+    const calls: [string, string, unknown][] = [];
+    const wizard: WizardApi = {
+      roles: [],
+      profiles: [],
+      call: async <T>(method: string, path: string, body?: unknown) => {
+        calls.push([method, path, body]);
+        return (path.startsWith("/agents/ended") ? agent : {}) as T;
+      },
+    };
+    return { wizard, calls };
+  }
+  const texts = (rows: Row[]) =>
+    rows.map((row) => ("text" in row ? row.text : "label" in row ? `[${row.label}]` : ""));
+
+  test("shows the task and the whole report, and can take the agent out of the history", async () => {
+    const { wizard, calls } = api(ended);
+    const screen = await endedScreen(wizard, "g2", NOW);
+    expect(calls).toEqual([["GET", "/agents/ended?id=g2", undefined]]);
+    expect(screen.title).toBe("Ended agent");
+    expect(texts(screen.rows)).toEqual([
+      "fix",
+      "developer · $1.50 · ended 5 min ago",
+      "",
+      "Task",
+      "Fix the parser.\nThen run the tests.",
+      "",
+      "Report",
+      "Fixed.\nThe parser took a tab for a space.",
+      "",
+      "[Hide from the history]",
+      "[Close]",
+    ]);
+    const [hide, close] = screen.rows.filter((row) => row.kind === "button");
+    expect(await close?.run({})).toEqual({ close: true });
+    expect(calls).toHaveLength(1);
+    expect(await hide?.run({})).toEqual({ close: true });
+    expect(calls.at(-1)).toEqual(["POST", "/agents/history/hide", { id: "g2" }]);
+  });
+
+  test("says what is missing: no task, no report, no cost, a role equal to the name", async () => {
+    const bare = { ...ended, id: "a b&c", role: "fix", task: null, result: null, costUsd: null };
+    const { wizard, calls } = api(bare);
+    const shown = texts((await endedScreen(wizard, "a b&c", NOW)).rows);
+    // The id goes into the address whole.
+    expect(calls[0]?.[1]).toBe("/agents/ended?id=a%20b%26c");
+    expect(shown[1]).toBe("ended 5 min ago");
+    expect(shown[4]).toBe("(no task: started to wait for one)");
+    expect(shown[7]).toBe("It was stopped without a report.");
+    // An agent the daemon does not have among the ended ones: its refusal is the wizard's to show.
+    const refusing: WizardApi = {
+      roles: [],
+      profiles: [],
+      call: async () => {
+        throw new Error("That agent is not among the ended ones.");
+      },
+    };
+    expect(endedScreen(refusing, "nobody", NOW)).rejects.toThrow("not among the ended ones");
+  });
+});
+
+describe("what the side panes want and what they draw", () => {
+  const step = {
+    attempt: 1,
+    dependsOn: [],
+    agent: null,
+    result: null,
+    error: null,
+    needsAttention: false,
+  };
+  const run = (id: number, state: WorkflowRunInfo["state"], steps: string[]): WorkflowRunInfo => ({
+    id,
+    name: "feature",
+    input: "",
+    state,
+    startedBy: "user",
+    createdAt: NOW,
+    finishedAt: null,
+    costUsd: 1,
+    steps: steps.map((name) => ({ ...step, id: name, state: "done" as const })),
+  });
+  const gone = (id: string, result: string | null) => ({
+    id,
+    name: id,
+    role: "developer",
+    result,
+    costUsd: 0.5,
+    endedAt: 1,
+  });
+  const quietState: WorkspaceState = { ...workspace([]), costs: { totalUsd: 0 } };
+  const busy: WorkspaceState = {
+    ...workspace(
+      [
+        agent("dev", { activity: "needs_user", detail: "permission: Bash", open: true }),
+        agent("rev", { activity: "needs_user" }),
+        agent("doc", { activity: "working", detail: "Edit" }),
+      ],
+      { telemetry, activity: "needs_user", detail: "permission: Write" },
+    ),
+    costs: { totalUsd: 2, limits: [5, 10], crossed: null },
+    workflows: [
+      run(7, "running", ["explore", "build", "review"]),
+      run(6, "running", []),
+      run(5, "done", ["explore", "build"]),
+      run(4, "failed", ["explore"]),
+      run(3, "cancelled", []),
+    ],
+    history: [
+      gone("g3", "Fixed the parser, which took a tab for a space in three places of the file."),
+      gone("g2", null),
+      gone("g1", "Done."),
+    ],
+  };
+  const states: [string, WorkspaceState][] = [
+    ["nothing to show", quietState],
+    ["a lot to show", busy],
+    ["one run with steps", { ...quietState, workflows: [run(2, "running", ["a", "b"])] }],
+    ["one ended run", { ...quietState, workflows: [run(2, "done", ["a", "b"])] }],
+    ["a limit that was passed", { ...quietState, costs: { totalUsd: 7, limits: [5], crossed: 5 } }],
+    [
+      "one waiting without a word",
+      { ...quietState, agents: [agent("rev", { activity: "needs_user" })] },
+    ],
+    ["one ended agent", { ...quietState, history: [gone("g1", null)] }],
+  ];
+
+  /** The rows a pane draws for a state in a pane with room to spare: up to its last text. */
+  async function drawnRows(
+    create: (renderer: Parameters<typeof createStatusView>[0]) => {
+      update(state: WorkspaceState, nowMs: number): void;
+    },
+    state: WorkspaceState,
+    width = 30,
+  ): Promise<number> {
+    const harness = await createTestRenderer({ width, height: 60 });
+    create(harness.renderer).update(state, NOW);
+    await harness.renderOnce();
+    const rows = harness.captureCharFrame().trimEnd().split("\n");
+    harness.renderer.destroy();
+    return rows.length;
+  }
+
+  test("the numbers are what the state has to show", () => {
+    expect(sideWants(quietState)).toEqual({
+      status: 5,
+      usage: 7,
+      runs: 1,
+      runsDone: 1,
+      history: 1,
+    });
+    expect(sideWants(busy)).toEqual({
+      // Five of the subject, an empty row, the title, two with a word and one without.
+      status: 5 + 2 + 2 + 1 + 2,
+      usage: 9,
+      // A line a run and one a step.
+      runs: 4 + 1,
+      // The title and a line a run: their steps are in the designer.
+      runsDone: 1 + 3,
+      history: 1 + 3 + HISTORY_FOOT,
+    });
+    // A workspace that is down wants what an empty one wants.
+    expect(sideWants({ ...quietState, up: false, main: null })).toEqual(sideWants(quietState));
+    expect(wantsKey(sideWants(quietState))).toBe("5,7,1,1,1");
+    expect(wantsKey(sideWants(busy))).not.toBe(wantsKey(sideWants(quietState)));
+    // What changes nothing a pane has to show changes no want.
+    const other = structuredClone(busy);
+    (other.agents[2] as AgentInfo).detail = "Bash";
+    other.costs = { totalUsd: 3, limits: [5, 10], crossed: null };
+    expect(wantsKey(sideWants(other))).toBe(wantsKey(sideWants(busy)));
+  });
+
+  test("the status, usage and runs panes draw exactly the rows they ask for", async () => {
+    for (const [name, state] of states) {
+      const wants = sideWants(state);
+      for (const width of [24, 30, 42]) {
+        const drawn = {
+          status: await drawnRows((renderer) => createStatusView(renderer), state, width),
+          usage: await drawnRows((renderer) => createUsageView(renderer), state, width),
+          runs: await drawnRows(
+            (renderer) => createRunsView(renderer, { ...noRuns, ended: false }),
+            state,
+            width,
+          ),
+          runsDone: await drawnRows(
+            (renderer) => createRunsView(renderer, { ...noRuns, ended: true }),
+            state,
+            width,
+          ),
+        };
+        expect([name, width, drawn]).toEqual([
+          name,
+          width,
+          { status: wants.status, usage: wants.usage, runs: wants.runs, runsDone: wants.runsDone },
+        ]);
+      }
+    }
+  });
+
+  test("the history pane fits the rows it asks for: title, list and the chosen one's rows", async () => {
+    for (const [name, state] of states) {
+      const want = sideWants(state).history;
+      const count = state.history?.length ?? 0;
+      for (const width of [24, 34, 48]) {
+        const harness = await createTestRenderer({ width, height: want });
+        const view = createHistoryView(harness.renderer, noHistory);
+        view.update(state, NOW);
+        const frame = async () => {
+          await harness.renderOnce();
+          return harness.captureCharFrame().split("\n").slice(0, want);
+        };
+        let rows = await frame();
+        if (count === 0) {
+          expect([name, rows.join("").trim()]).toEqual([name, "no ended agents"]);
+        } else {
+          expect(rows[0]).toMatch(new RegExp(`^ ${count} ended\\s+clear $`));
+          // Every agent has its line, whichever is chosen, and the keys are there whole.
+          for (let chosen = 0; chosen < count; chosen++) {
+            rows = await frame();
+            const list = rows.slice(1, 1 + count);
+            expect(list.map((row) => row.slice(3).trim().split(" ")[1])).toEqual(
+              (state.history ?? []).map((entry) => entry.name),
+            );
+            expect(list.findIndex((row) => row.startsWith(" ▌"))).toBe(chosen);
+            const foot = rows
+              .slice(1 + count)
+              .map((row) => row.trim())
+              .filter(Boolean);
+            expect(foot.length).toBeGreaterThanOrEqual(2);
+            expect(foot.length).toBeLessThanOrEqual(HISTORY_FOOT);
+            expect(foot.join(" ")).toContain("enter: report · h: hide · c: clear");
+            harness.mockInput.pressKey("j");
+          }
+          // The question of clearing fits the same rows.
+          harness.mockInput.pressKey("c");
+          rows = await frame();
+          expect(rows.slice(1, 1 + count).join("")).toContain(state.history?.[0]?.name ?? "");
+          const asked = rows.join(" ").replace(/\s+/g, " ");
+          expect(asked).toContain("Clear the history of ended agents? y: yes · any other key");
+          // Its answer line is one row and is cut where the pane is narrower than it.
+          if (width >= 28) expect(asked).toContain("y: yes · any other key: no");
+        }
+        harness.renderer.destroy();
+      }
+    }
+  });
+
+  test("with room in the column every pane has the rows it draws", () => {
+    for (const [, state] of states) {
+      const wants = sideWants(state);
+      const made = sideHeights(60, wants);
+      expect(made?.left.slice(0, 4)).toEqual([
+        wants.status,
+        wants.usage,
+        wants.runs,
+        wants.runsDone,
+      ]);
+      expect(made?.right[1]).toBe(wants.history);
+    }
+  });
+
+  test("a status pane that knows no cost has a row less: model and cost share one", async () => {
+    const state = workspace([]);
+    expect(await drawnRows((renderer) => createStatusView(renderer), state)).toBe(4);
+    expect(sideWants(state).status).toBe(4);
   });
 });

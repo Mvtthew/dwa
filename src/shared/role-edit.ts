@@ -352,6 +352,53 @@ export function ownMain(where: Scope, ctx: RoleContext): Record<string, unknown>
   }
 }
 
+/** What `[layout]` holds in one of the two config files, as written there. */
+export function ownLayout(where: Scope, ctx: RoleContext): Record<string, unknown> {
+  const { path } = trackedConfig(ctx.projectRoot, where, ctx.env);
+  if (!existsSync(path)) return {};
+  try {
+    const parsed = Bun.TOML.parse(readFileSync(path, "utf8")) as {
+      layout?: Record<string, unknown>;
+    };
+    return parsed.layout ?? {};
+  } catch {
+    // A config that does not parse is reported where it is loaded.
+    return {};
+  }
+}
+
+/** The `[layout]` keys dwa writes itself: when the logo moves. */
+export type LayoutChanges = {
+  logo_animation?: boolean | null;
+  logo_rates?: number[] | null;
+};
+
+/**
+ * Writes values into `[layout]` of a config file, as `saveMain` does into `[main]`: the rest of
+ * the file is kept as it is, `null` removes a key, and a text that is no valid config is not
+ * written.
+ */
+export function saveLayout(
+  changes: LayoutChanges,
+  source: string,
+  where: Scope,
+  ctx: RoleContext,
+  now: Date = new Date(),
+): Version {
+  const file = trackedConfig(ctx.projectRoot, where, ctx.env);
+  const before = existsSync(file.path) ? readFileSync(file.path, "utf8") : "";
+  const own = ownLayout(where, ctx);
+  const edits: Record<string, TomlValue | undefined> = {};
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) continue;
+    if (value === null && !(key in own)) continue;
+    edits[key] = value === null ? undefined : value;
+  }
+  const after = setKeys(before, "layout", edits);
+  parseConfig(after, file.path, where === "user" ? dirname(file.path) : ctx.projectRoot);
+  return saveTracked(file, after, source, now);
+}
+
 /**
  * Writes values into `[main]` of a config file, the rest of the file kept as it is; `null`
  * removes a key. The new text has to be a valid config, otherwise nothing is written. Returns
