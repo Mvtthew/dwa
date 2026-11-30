@@ -483,12 +483,12 @@ describe("save globally", () => {
     expect((await workspace.state()).agents[0]?.outOfDate).toBeUndefined();
     writeFileSync(
       join(dir, ".dwa", "roles", "developer.toml"),
-      roleText("developer").replace('model = "sonnet"', 'model = "opus"'),
+      roleText("developer").replace('model = "opus"', 'model = "sonnet"'),
     );
     expect((await workspace.state()).agents[0]?.outOfDate).toBe(true);
     expect((await workspace.toolsInfo("dev")).outOfDate).toBe(true);
     expect(await workspace.restart("dev")).toBe("restarted");
-    expect(flag(agent, "--model")).toBe("opus");
+    expect(flag(agent, "--model")).toBe("sonnet");
     expect((await workspace.state()).agents[0]?.outOfDate).toBeUndefined();
   });
 });

@@ -7,8 +7,8 @@ Use for a change that is already scoped: what to build or fix and what "done" me
 Not for open questions about the code (explore), for a change whose design is still open (planner), for purely mechanical edits (quick), for judging a finished change (reviewer) or for an errand that is not a code change (general).
 """
 
-model = "sonnet"
-effort = "high"
+model = "opus"
+effort = "medium"
 # The built-in tools the session has, and no others: the default list plus WebSearch. A tool
 # that is not named here does not exist for the session (and costs it no context).
 tools = [

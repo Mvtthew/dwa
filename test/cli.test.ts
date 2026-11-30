@@ -93,8 +93,8 @@ describe("init", () => {
       leader: true,
     });
     expect(session("developer")).toMatchObject({
-      model: "sonnet",
-      effort: "high",
+      model: "opus",
+      effort: "medium",
       permissionMode: "acceptEdits",
       deny: ["Bash(git push *)"],
       memory: false,
