@@ -1,3 +1,4 @@
+import { OFF_BUILTIN_PLUGINS } from "../../shared/capabilities.ts";
 import { APP_NAME } from "../../shared/constants.ts";
 import type { ResolvedSession } from "../../shared/roles.ts";
 import type {
@@ -153,9 +154,11 @@ export function buildClaudeSettings(
     ...(offSkills.length > 0
       ? { skillOverrides: Object.fromEntries(offSkills.map((name) => [name, "off"])) }
       : {}),
-    ...(session.offPlugins.length > 0
-      ? { enabledPlugins: Object.fromEntries(session.offPlugins.map((id) => [id, false])) }
-      : {}),
+    // Besides what the role switches off: the plugins the Claude command has on by itself
+    // that bring tools, sent whole with every request (docs/spikes.md, S15).
+    enabledPlugins: Object.fromEntries(
+      [...OFF_BUILTIN_PLUGINS, ...session.offPlugins].map((id) => [id, false]),
+    ),
     // The Claude command's own memory lives in the user's config, so it is theirs, not the
     // project's: a session has it only when its role asks for it.
     ...(session.memory ? {} : { autoMemoryEnabled: false }),

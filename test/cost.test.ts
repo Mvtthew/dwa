@@ -23,7 +23,7 @@ function row(id: string, values: Partial<CostRow> = {}): CostRow {
 const ROWS: CostRow[] = [
   row("main", { kind: "main", role: null, model: "opus", spentUsd: 3, endedAt: null }),
   row("lead", { role: "lead", model: "opus", spentUsd: 4, spawnedBy: "main" }),
-  row("a", { spentUsd: 0.5, spawnedBy: "lead", endedAt: 2 * MINUTE }),
+  row("a", { spentUsd: 0.5, spawnedBy: "lead", endedAt: 2 * MINUTE, contextPeak: 120_400 }),
   row("b", { spentUsd: 1.5, spawnedBy: "lead", effort: "high", endedAt: 4 * MINUTE }),
   row("c", { spentUsd: null, spawnedBy: "main", endedAt: 9 * MINUTE }),
   row("alone", { role: "runner", model: "haiku", effort: "low", spentUsd: 0 }),
@@ -42,6 +42,8 @@ describe("the cost report", () => {
       medianUsd: 1,
       totalMs: 15 * MINUTE,
       medianMs: 4 * MINUTE,
+      medianContext: 120_400,
+      maxContext: 120_400,
     });
     expect(summary).toMatchObject({ sessions: 6, unknown: 1, totalUsd: 9 });
   });
@@ -81,9 +83,11 @@ describe("the cost report", () => {
   test("prints a table, and says how many sessions have no recorded cost", () => {
     const text = formatCosts(summarizeCosts(ROWS, "role", 10 * MINUTE));
     const lines = text.split("\n");
-    expect(lines[0]).toMatch(/^role\s+model\s+sessions\s+cost\s+median\s+time\s+median$/);
+    expect(lines[0]).toMatch(
+      /^role\s+model\s+sessions\s+cost\s+median\s+time\s+median\s+context\s+max$/,
+    );
     expect(lines[3]).toMatch(
-      /^developer\s+sonnet\s+3 \(1 no cost\)\s+\$2\.00\s+\$1\.00\s+15\.0m\s+4\.0m$/,
+      /^developer\s+sonnet\s+3 \(1 no cost\)\s+\$2\.00\s+\$1\.00\s+15\.0m\s+4\.0m\s+120k\s+120k$/,
     );
     expect(text).toContain("1 of 6 sessions have no recorded cost");
     expect(formatCosts(summarizeCosts([], "role", 0))).toBe("No sessions in that time.");
@@ -116,6 +120,9 @@ describe("the store's cost rows", () => {
     store.setLaunch("a", JSON.stringify({ model: "sonnet", effort: "high" }));
     store.setSpawner("a", "main", false);
     store.setSpend("a", { base: 0.25, last: 1 });
+    // The fullest it has been stays, whatever is reported after a compaction.
+    store.raiseContextPeak("a", 90_000);
+    store.raiseContextPeak("a", 40_000);
     store.markStopped("a", 900);
     expect(store.costRows(100)).toEqual([
       {
@@ -129,6 +136,7 @@ describe("the store's cost rows", () => {
         createdAt: 100,
         endedAt: null,
         spawnedBy: null,
+        contextPeak: null,
       },
       {
         id: "a",
@@ -141,6 +149,7 @@ describe("the store's cost rows", () => {
         createdAt: 200,
         endedAt: 900,
         spawnedBy: "main",
+        contextPeak: 90_000,
       },
     ]);
     expect(store.costRows(0)).toHaveLength(3);

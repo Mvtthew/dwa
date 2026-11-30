@@ -83,6 +83,25 @@ function line(entry: GuideEntry): string {
   return [`- ${name}:`, ...lines.map((text) => (text ? `  ${text}` : ""))].join("\n");
 }
 
+/** How long a role's line in a system prompt may be: enough to choose, not the whole text. */
+const SHORT_GUIDANCE = 160;
+
+/**
+ * A role in one line, for a system prompt: that list is sent with every request of the
+ * session, so it carries the first sentence of what the role is for and `list_roles` the rest.
+ */
+function shortLine(entry: GuideEntry): string {
+  const runs = [entry.model, entry.effort].filter(Boolean).join(", ");
+  const name = runs ? `${entry.name} (${runs})` : entry.name;
+  const text = entry.guidance.replace(/\s+/g, " ").trim();
+  if (!text) return `- ${name}`;
+  const end = text.search(/[.!?](\s|$)/);
+  const first = end === -1 ? text : text.slice(0, end + 1);
+  const short =
+    first.length > SHORT_GUIDANCE ? `${first.slice(0, SHORT_GUIDANCE - 1).trimEnd()}…` : first;
+  return `- ${name}: ${short}`;
+}
+
 /**
  * The part of a session's system prompt that lists the roles. Roles whose file is broken or
  * whose profile is not defined are left out, and without any role there is no such part (an
@@ -94,9 +113,9 @@ export function roleGuidePrompt(entries: GuideEntry[]): string {
   return [
     "# Roles you can hand work to",
     "",
-    "Start one with spawn_agent (role, task). After a name is the model and effort its sessions run with. This list is from the start of your session; list_roles gives the current one.",
+    "Start one with spawn_agent (role, task). After a name is the model and effort its sessions run with. This list is from the start of your session and says of each role only the first line; list_roles gives the current one in full.",
     "",
-    ...usable.map(line),
+    ...usable.map(shortLine),
   ].join("\n");
 }
 

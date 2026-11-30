@@ -151,7 +151,7 @@ import type { AgentRow, Store } from "./db.ts";
 import { reportSuffix } from "./delegation.ts";
 import { WorkspaceError } from "./errors.ts";
 import { Feed } from "./feed.ts";
-import { Messaging, USER } from "./messaging.ts";
+import { Messaging, USER, WORKSPACE } from "./messaging.ts";
 import { MAX_REMINDERS, workflowRuns } from "./workflows.ts";
 
 export { WorkspaceError };
@@ -217,6 +217,8 @@ export interface StoredRequest {
   inherited?: Capabilities;
   /** Whether it leads a part, as decided at its start (`SessionRequest.lead`). */
   lead?: boolean;
+  /** The workflow engine started it as a step of a run; the daemon's own finding, like `spawner`. */
+  step?: true;
 }
 
 /** What a session is in the handing over of work. */
@@ -312,6 +314,9 @@ export interface WorkspaceDeps {
   onMainExit?: () => void;
 }
 
+/** The file in a session's run folder its prompts are loaded into tmux from. */
+const PASTE_FILE = "paste.txt";
+
 /**
  * How long after a session's dwa tools connected its task is typed in. In the spike a prompt
  * pasted right at the connection had the tools in every run (docs/spikes.md, S8); this adds
@@ -395,6 +400,8 @@ export class Workspace {
   /** Ids of the sessions whose files changed since their start, and when that was worked out. */
   private behind: { at: number; ids: Set<string> } = { at: 0, ids: new Set() };
   readonly messaging: Messaging;
+  /** The fullest context each session has reported since this daemon started, in tokens. */
+  private readonly contextPeaks = new Map<string, number>();
   /** What happened across the sessions, for the feed pane. */
   readonly feed: Feed;
   private readonly env: Record<string, string | undefined>;
@@ -428,6 +435,11 @@ export class Workspace {
     this.messaging = new Messaging({
       store: deps.store,
       run: deps.run,
+      writePaste: (agentId, text) => {
+        const file = join(deps.runDir, "agents", agentId, PASTE_FILE);
+        this.writeFile(file, text);
+        return file;
+      },
       now: this.now,
       feed: this.feed,
       keyPrefix: deps.keyPrefix ?? DEFAULT_KEY_PREFIX,
@@ -599,11 +611,12 @@ export class Workspace {
    * Starts an agent. `under` is for the workflow engine alone: the session that started the
    * run a step belongs to. The step of a run that a session leading a part started is that
    * part's work, so it starts no agents of its own and lacks what the leading session lacks.
+   * `step` is the engine's too: the session is a step of a run and gets the tools that end one.
    */
-  spawn(request: SpawnRequest = {}, under?: string): Promise<AgentInfo> {
+  spawn(request: SpawnRequest = {}, under?: string, step = false): Promise<AgentInfo> {
     return this.serial(async () => {
       try {
-        return await this.spawnNow(request, under);
+        return await this.spawnNow(request, under, step);
       } catch (error) {
         // An agent that named a role that does not exist is told where the roles are listed.
         if (error instanceof UnknownRoleError && request.from) {
@@ -616,7 +629,7 @@ export class Workspace {
     });
   }
 
-  private async spawnNow(request: SpawnRequest, under?: string): Promise<AgentInfo> {
+  private async spawnNow(request: SpawnRequest, under?: string, step = false): Promise<AgentInfo> {
     {
       const state = await this.requireUp();
       // A skill to run as an agent: its file becomes the task, and the role it names (`agent`
@@ -666,6 +679,7 @@ export class Workspace {
         profile: request.profile,
         ...(origin ? { spawner: origin } : {}),
         ...(inherited ? { inherited } : {}),
+        ...(step ? { step: true as const } : {}),
       };
       const session = this.resolve(name, this.sessionRequest(config, stored));
       // Kept as decided now: a later change of the role's file does not turn a session that
@@ -695,6 +709,7 @@ export class Workspace {
           profile,
           Object.keys(config.profiles),
           config.defaults,
+          step,
         ),
       });
       const paneId = await spawnPoolWindow(this.deps.run, {
@@ -1271,7 +1286,29 @@ export class Workspace {
   private giveTask(agentId: string): void {
     if (!this.awaitingTask.delete(agentId)) return;
     const row = this.deps.store.getRunning(agentId);
-    if (row?.task) void this.messaging.prompt(row, row.task);
+    if (!row?.task) return;
+    void this.messaging.prompt(row, row.task).then((failure) => {
+      if (failure) this.taskLost(row, failure);
+    });
+  }
+
+  /**
+   * A task that could not be typed in must not be lost quietly: the session would wait with
+   * nothing to do and its starter for a result that never comes. Whoever started it is told,
+   * or the user when nobody did or the starter is gone.
+   */
+  private taskLost(row: AgentRow, failure: string): void {
+    const starter = this.deps.store.handover(row.id)?.spawnedBy;
+    const to = starter && this.deps.store.getRunning(starter) ? starter : USER;
+    try {
+      this.messaging.send(
+        WORKSPACE,
+        to,
+        `The task of "${row.name}" could not be typed into its session (${failure}). It is running without a task: send it the task with send_message, or stop it.`,
+      );
+    } catch (error) {
+      console.error(`could not report the lost task of ${row.name}:`, error);
+    }
   }
 
   /** Applies a lifecycle event reported by a session's hook. Unknown or stopped agents are ignored. */
@@ -1650,6 +1687,14 @@ export class Workspace {
       if (before.last !== telemetry.costUsd) {
         this.deps.store.setSpend(request.agentId, costAfter(before, telemetry.costUsd));
         void this.tellLimits().catch((error) => console.error("could not check the cost:", error));
+      }
+    }
+    // The fullest the context has been, kept the same way; written only when it has grown.
+    if (telemetry?.contextPercent != null && telemetry.contextSize != null) {
+      const used = Math.round((telemetry.contextPercent / 100) * telemetry.contextSize);
+      if (used > (this.contextPeaks.get(request.agentId) ?? 0)) {
+        this.contextPeaks.set(request.agentId, used);
+        this.deps.store.raiseContextPeak(request.agentId, used);
       }
     }
     return sessionLine(row.role, this.telemetry.get(request.agentId) ?? null);
@@ -2529,6 +2574,7 @@ export class Workspace {
         profile,
         Object.keys(config.profiles),
         config.defaults,
+        stored.step === true,
       ),
     });
     await respawnPane(this.deps.run, {
@@ -2661,6 +2707,16 @@ export class Workspace {
     return summary;
   }
 
+  /** Writes a file of the run folder; replaced in tests (`deps.writeFile`). */
+  private writeFile(file: string, content: string): void {
+    if (this.deps.writeFile) {
+      this.deps.writeFile(file, content);
+      return;
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+
   /**
    * Writes the per-session files that connect a session to this daemon and give it what its
    * role lists: settings (hooks, statusline, mailbox, permission rules), the MCP config (the dwa
@@ -2676,15 +2732,12 @@ export class Workspace {
     profiles: string[],
     /** `[defaults]`: the model and effort of a role that names none, for the list of roles. */
     defaults: Capabilities,
+    /** Whether the workflow engine started it as a step: it gets the tools that end one. */
+    step = false,
   ) {
     const { provider, selfArgv, runDir } = this.deps;
     const self = selfArgv.map(tmuxQuote).join(" ");
-    const write =
-      this.deps.writeFile ??
-      ((file, content) => {
-        mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, content);
-      });
+    const write = (file: string, content: string) => this.writeFile(file, content);
     const dir = join(runDir, "agents", agentId);
     const settingsPath = join(dir, "settings.json");
     const mcpConfigPath = join(dir, "mcp.json");
@@ -2723,6 +2776,7 @@ export class Workspace {
               ...(session.leader ? { DWA_LEADER: "1" } : {}),
               ...(session.lead ? { DWA_LEAD: "1" } : {}),
               ...(session.noSpawn ? { DWA_NO_SPAWN: "1" } : {}),
+              ...(step ? { DWA_STEP: "1" } : {}),
               ...(session.role === SELFHEAL_ROLE ? { DWA_SELFHEAL: "1" } : {}),
               ...(NO_REPORT_ROLES.includes(session.role ?? "") ? { DWA_NO_REPORT: "1" } : {}),
             },
@@ -2756,7 +2810,12 @@ export class Workspace {
       session.leader || session.lead ? workflowGuidePrompt(this.workflowList()) : undefined;
     write(
       systemPromptPath,
-      provider.systemPrompt(name, session, { roleGuide, workflowGuide, skillGuide }),
+      provider.systemPrompt(name, session, {
+        roleGuide,
+        workflowGuide,
+        skillGuide,
+        ...(step ? { step } : {}),
+      }),
     );
     // Read by the session's hook on every call of the Skill tool (`skillVerdict`).
     write(join(dir, SKILLS_FILE), JSON.stringify(session.allowedSkills));

@@ -371,6 +371,9 @@ const MIGRATIONS = [
   `ALTER TABLE agents ADD COLUMN cost_base REAL NOT NULL DEFAULT 0;
    ALTER TABLE agents ADD COLUMN cost_last REAL;
    ALTER TABLE agents ADD COLUMN result_line TEXT;`,
+  // The fullest a session's context has been, in tokens, from its status line: what a job
+  // cost in context is not to be had from the spend alone.
+  "ALTER TABLE agents ADD COLUMN context_peak INTEGER;",
 ];
 
 const HANDOVER_COLUMNS = `id, name, state, detail, spawned_by AS spawnedBy, keep,
@@ -669,6 +672,13 @@ export class Store {
       .run(spend.base, spend.last, id);
   }
 
+  /** Keeps the fullest a session's context has been, in tokens; a smaller count changes nothing. */
+  raiseContextPeak(id: string, tokens: number): void {
+    this.db
+      .query("UPDATE agents SET context_peak = MAX(COALESCE(context_peak, 0), ?) WHERE id = ?")
+      .run(tokens, id);
+  }
+
   /** What a session and the sessions it started have spent together; null when none has said. */
   spentUnder(id: string): number | null {
     const row = this.db
@@ -703,7 +713,7 @@ export class Store {
            CASE WHEN cost_last IS NULL AND cost_base = 0 THEN NULL
                 ELSE cost_base + COALESCE(cost_last, 0) END AS spentUsd,
            created_at AS createdAt, COALESCE(finished_at, stopped_at) AS endedAt,
-           spawned_by AS spawnedBy
+           spawned_by AS spawnedBy, context_peak AS contextPeak
          FROM agents WHERE created_at >= ? ORDER BY created_at, rowid`,
       )
       .all(since) as CostRow[];

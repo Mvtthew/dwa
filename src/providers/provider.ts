@@ -56,6 +56,8 @@ export interface PromptExtras {
   workflowGuide?: string;
   /** The skills the session starts as agents (`skillGuidePrompt`); empty or absent without any. */
   skillGuide?: string;
+  /** The session is a step of a workflow run: it is told of the tools that end a step. */
+  step?: boolean;
 }
 
 export interface Provider {

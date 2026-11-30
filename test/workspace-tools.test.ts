@@ -241,7 +241,7 @@ describe("save for one session", () => {
     expect(argvOf(tasked)).not.toContain("count the files");
     taskTimers[0]?.();
     await Bun.sleep(400);
-    expect(tmux.commands("set-buffer").at(-1)?.at(-1)).toBe("count the files");
+    expect(tmux.loaded.at(-1)).toBe("count the files");
   });
 
   test("a restart works for a session with a dwa skill, and a failed one leaves nothing saved", async () => {

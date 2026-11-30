@@ -347,12 +347,13 @@ describe("generated session files", () => {
     );
     expect(off).toMatchObject({
       skillOverrides: { deploy: "off", dataviz: "off" },
-      enabledPlugins: { "easel@builtin": false },
+      enabledPlugins: { "cc-plugin-easel@builtin": false, "easel@builtin": false },
       autoMemoryEnabled: false,
     });
     const on = buildClaudeSettings(commands, { ...base, memory: true }, { personalMemory: [] });
     expect(on).not.toHaveProperty("autoMemoryEnabled");
-    expect(on).not.toHaveProperty("enabledPlugins");
+    // The built-in plugin that brings a tool of its own is off in every session (S15).
+    expect(on).toMatchObject({ enabledPlugins: { "cc-plugin-easel@builtin": false } });
   });
 
   test("the MCP config has the project's servers, the role's, and always dwa's own", () => {

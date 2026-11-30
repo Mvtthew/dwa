@@ -14,6 +14,8 @@ export interface CostRow {
   endedAt: number | null;
   /** The id of the session that started it. */
   spawnedBy: string | null;
+  /** The fullest its context has been, in tokens; null when it never said. */
+  contextPeak?: number | null;
 }
 
 export const COST_GROUPINGS = ["role", "model", "effort", "task"] as const;
@@ -31,6 +33,9 @@ export interface CostLine {
   medianUsd: number | null;
   totalMs: number;
   medianMs: number;
+  /** The fullest context of its sessions, in tokens: the median and the largest; null without one. */
+  medianContext: number | null;
+  maxContext: number | null;
 }
 
 export interface CostSummary {
@@ -95,6 +100,7 @@ export function summarizeCosts(rows: CostRow[], by: CostGrouping, now: number): 
   for (const [name, group] of groups) {
     const known = group.flatMap((row) => (row.spentUsd === null ? [] : [row.spentUsd]));
     const times = group.map((row) => Math.max(0, (row.endedAt ?? now) - row.createdAt));
+    const contexts = group.flatMap((row) => (row.contextPeak ? [row.contextPeak] : []));
     const models = [...new Set(group.flatMap((row) => (row.model ? [row.model] : [])))];
     lines.push({
       key: name,
@@ -105,6 +111,8 @@ export function summarizeCosts(rows: CostRow[], by: CostGrouping, now: number): 
       medianUsd: median(known),
       totalMs: times.reduce((sum, value) => sum + value, 0),
       medianMs: median(times) ?? 0,
+      medianContext: median(contexts),
+      maxContext: contexts.length > 0 ? Math.max(...contexts) : null,
     });
   }
   lines.sort((a, b) => b.totalUsd - a.totalUsd || b.sessions - a.sessions);
@@ -127,6 +135,10 @@ function span(ms: number): string {
   return `${Math.floor(minutes / 60)}h${String(Math.round(minutes % 60)).padStart(2, "0")}m`;
 }
 
+function tokens(value: number | null): string {
+  return value === null ? "-" : `${Math.round(value / 1000)}k`;
+}
+
 /** The summary as a table for the terminal. */
 export function formatCosts(summary: CostSummary): string {
   if (summary.sessions === 0) return "No sessions in that time.";
@@ -139,6 +151,8 @@ export function formatCosts(summary: CostSummary): string {
     "median",
     "time",
     "median",
+    "context",
+    "max",
   ];
   const table = [
     head,
@@ -150,12 +164,16 @@ export function formatCosts(summary: CostSummary): string {
       usd(line.medianUsd),
       span(line.totalMs),
       span(line.medianMs),
+      tokens(line.medianContext),
+      tokens(line.maxContext),
     ]),
     [
       "total",
       ...(withDetail ? [""] : []),
       String(summary.sessions),
       usd(summary.totalUsd),
+      "",
+      "",
       "",
       "",
       "",

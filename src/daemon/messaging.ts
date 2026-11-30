@@ -22,6 +22,12 @@ export interface MessagingDeps {
   /** Where messages and questions are recorded for the feed pane. */
   feed?: Feed;
   run: TmuxRunner;
+  /**
+   * Writes a prompt for this session to a file and returns its path, for tmux to load. A text
+   * handed to tmux as an argument is refused beyond a few thousand characters; a file has no
+   * such limit.
+   */
+  writePaste: (agentId: string, text: string) => string;
   now: () => number;
   /** Shortcut prefix, for the hint shown when a question for the user arrives. */
   keyPrefix: string;
@@ -294,18 +300,25 @@ export class Messaging {
   /**
    * Types a prompt into a session's prompt box and submits it. Unlike a hook, a prompt given
    * this way lets the session see the tools of MCP servers that connected after its last one
-   * (docs/spikes.md, S8).
+   * (docs/spikes.md, S8). The text goes through a file, so its length does not matter. Returns
+   * the reason when it could not be typed in, and null when it was.
    */
-  async prompt(agent: { id: string; name: string; paneId: string }, text: string): Promise<void> {
+  async prompt(
+    agent: { id: string; name: string; paneId: string },
+    text: string,
+  ): Promise<string | null> {
     const { run } = this.deps;
     const buffer = `dwa-${agent.id}`;
     try {
-      await run(["set-buffer", "-b", buffer, "--", text]);
+      const file = this.deps.writePaste(agent.id, text);
+      await run(["load-buffer", "-b", buffer, file]);
       await run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", agent.paneId]);
       await Bun.sleep(300);
       await run(["send-keys", "-t", agent.paneId, "Enter"]);
+      return null;
     } catch (error) {
       console.error(`paste delivery to ${agent.name} failed:`, error);
+      return error instanceof Error ? error.message : String(error);
     }
   }
 

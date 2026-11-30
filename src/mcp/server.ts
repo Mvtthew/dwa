@@ -85,6 +85,8 @@ export interface McpOptions {
   lead?: boolean;
   /** Another session started it and it does not lead: it starts and ends no session. */
   noSpawn?: boolean;
+  /** The workflow engine started it as a step of a run: it has the tools that end a step. */
+  step?: boolean;
 }
 
 /** Where a report of a gap stands, as the daemon answers a reporter that waits. */
@@ -670,203 +672,222 @@ export function createMcpServer(agentId: string, api: Api, options: McpOptions =
       }),
   );
 
-  server.registerTool(
-    "list_workflows",
-    {
-      description:
-        "List the workflows defined for this project and the runs in progress. A workflow is a fixed sequence of steps, each done by its own agent.",
-    },
-    () =>
-      tool(async () => {
-        const { workflows, runs } = await api<{
-          workflows: WorkflowSummary[];
-          runs: WorkflowRunInfo[];
-        }>("GET", "/workflows");
-        const lines = workflows.map((workflow) =>
-          workflow.error
-            ? `${workflow.name}: invalid (${workflow.error})`
-            : `${workflow.name}: ${workflow.description ?? workflow.steps.join(" -> ")}`,
-        );
-        if (lines.length === 0) lines.push("No workflows are defined (.dwa/workflows/*.toml).");
-        for (const run of runs) lines.push("", describeRun(run));
-        return lines.join("\n");
-      }),
-  );
-
-  server.registerTool(
-    "save_workflow",
-    {
-      description:
-        "Write a workflow file from a complete TOML definition: a new workflow, or a new version of one that exists. The text is checked first; when something is wrong nothing is written and you are told what. The user is told about every save and sees a new workflow as a picture.",
-      inputSchema: {
-        name: z.string().describe("Letters, digits, - and _."),
-        definition: z
-          .string()
-          .describe("The whole file: description and every [steps.<name>] table."),
-        personal: z
-          .boolean()
-          .optional()
-          .describe("Keep it in the user's personal folder instead of the project."),
+  // The tools of workflows and of the two authors are for a session that can start work.
+  // One another session started for a job starts no workflow (the daemon refuses it), so
+  // it is not sent their definitions with every request either.
+  if (!options.noSpawn) {
+    server.registerTool(
+      "list_workflows",
+      {
+        description:
+          "List the workflows defined for this project and the runs in progress. A workflow is a fixed sequence of steps, each done by its own agent.",
       },
-    },
-    ({ name, definition, personal }) =>
-      tool(async () => {
-        const saved = await api<{
-          name: string;
-          path: string;
-          version: number;
-          created: boolean;
-          steps: string[];
-          access?: string[];
-        }>("POST", "/workflows/save", { from: agentId, name, definition, personal });
-        const done = `${saved.created ? "Created" : "Saved"} workflow "${saved.name}" (v${saved.version}) at ${saved.path}\nSteps: ${saved.steps.join(" -> ")}`;
-        if (!saved.access?.length) return done;
-        return [
-          done,
-          "",
-          "These steps never ask for permission: a shell command that is not listed is refused and the step fails there.",
-          ...saved.access,
-          "Compare each with what its prompt asks for. Where a command is missing, give the step its own `allow` (and `deny`), which replace the role's lists, or use another role, and save again.",
-        ].join("\n");
-      }),
-  );
+      () =>
+        tool(async () => {
+          const { workflows, runs } = await api<{
+            workflows: WorkflowSummary[];
+            runs: WorkflowRunInfo[];
+          }>("GET", "/workflows");
+          const lines = workflows.map((workflow) =>
+            workflow.error
+              ? `${workflow.name}: invalid (${workflow.error})`
+              : `${workflow.name}: ${workflow.description ?? workflow.steps.join(" -> ")}`,
+          );
+          if (lines.length === 0) lines.push("No workflows are defined (.dwa/workflows/*.toml).");
+          for (const run of runs) lines.push("", describeRun(run));
+          return lines.join("\n");
+        }),
+    );
 
-  server.registerTool(
-    "save_role",
-    {
-      description:
-        "Write a role file from a complete TOML definition. Only the session the user started to write a role may use this, and only for that role: its first version, or a new version of it. The text is checked first; when something is wrong nothing is written and you are told what. The user is told about every save and is shown a new role in the role settings.",
-      inputSchema: {
-        name: z.string().describe("The name you were given."),
-        definition: z
-          .string()
-          .describe("The whole file: description, what the role may use, and its prompt."),
-        personal: z
-          .boolean()
-          .optional()
-          .describe("Keep it in the user's personal folder instead of the project."),
+    server.registerTool(
+      "save_workflow",
+      {
+        description:
+          "Write a workflow file from a complete TOML definition: a new workflow, or a new version of one that exists. The text is checked first; when something is wrong nothing is written and you are told what. The user is told about every save and sees a new workflow as a picture.",
+        inputSchema: {
+          name: z.string().describe("Letters, digits, - and _."),
+          definition: z
+            .string()
+            .describe("The whole file: description and every [steps.<name>] table."),
+          personal: z
+            .boolean()
+            .optional()
+            .describe("Keep it in the user's personal folder instead of the project."),
+        },
       },
-    },
-    ({ name, definition, personal }) =>
-      tool(async () => {
-        const saved = await api<{ name: string; path: string; version: number; created: boolean }>(
-          "POST",
-          "/roles/save",
-          { from: agentId, name, definition, personal },
-        );
-        return `${saved.created ? "Created" : "Saved"} role "${saved.name}" (v${saved.version}) at ${saved.path}`;
-      }),
-  );
+      ({ name, definition, personal }) =>
+        tool(async () => {
+          const saved = await api<{
+            name: string;
+            path: string;
+            version: number;
+            created: boolean;
+            steps: string[];
+            access?: string[];
+          }>("POST", "/workflows/save", { from: agentId, name, definition, personal });
+          const done = `${saved.created ? "Created" : "Saved"} workflow "${saved.name}" (v${saved.version}) at ${saved.path}\nSteps: ${saved.steps.join(" -> ")}`;
+          if (!saved.access?.length) return done;
+          return [
+            done,
+            "",
+            "These steps never ask for permission: a shell command that is not listed is refused and the step fails there.",
+            ...saved.access,
+            "Compare each with what its prompt asks for. Where a command is missing, give the step its own `allow` (and `deny`), which replace the role's lists, or use another role, and save again.",
+          ].join("\n");
+        }),
+    );
 
-  server.registerTool(
-    "run_workflow",
-    {
-      description:
-        "Start a run of a workflow. Returns at once; when the run ends you get a message with its outcome. Do not wait or poll for it.",
-      inputSchema: {
-        name: z.string(),
-        input: z.string().optional().describe("What the run is about; steps receive it."),
+    server.registerTool(
+      "save_role",
+      {
+        description:
+          "Write a role file from a complete TOML definition. Only the session the user started to write a role may use this, and only for that role: its first version, or a new version of it. The text is checked first; when something is wrong nothing is written and you are told what. The user is told about every save and is shown a new role in the role settings.",
+        inputSchema: {
+          name: z.string().describe("The name you were given."),
+          definition: z
+            .string()
+            .describe("The whole file: description, what the role may use, and its prompt."),
+          personal: z
+            .boolean()
+            .optional()
+            .describe("Keep it in the user's personal folder instead of the project."),
+        },
       },
-    },
-    ({ name, input }) =>
-      tool(async () => {
-        const run = await api<WorkflowRunInfo>("POST", "/workflows/run", {
-          from: agentId,
-          name,
-          input,
-        });
-        return `Started. You will get a message when it ends.\n${describeRun(run)}`;
-      }),
-  );
+      ({ name, definition, personal }) =>
+        tool(async () => {
+          const saved = await api<{
+            name: string;
+            path: string;
+            version: number;
+            created: boolean;
+          }>("POST", "/roles/save", { from: agentId, name, definition, personal });
+          return `${saved.created ? "Created" : "Saved"} role "${saved.name}" (v${saved.version}) at ${saved.path}`;
+        }),
+    );
 
-  server.registerTool(
-    "workflow_status",
-    {
-      description: "Show a workflow run: the state of each step and the results so far.",
-      inputSchema: { run_id: z.number().int() },
-    },
-    ({ run_id }) =>
-      tool(async () =>
-        describeRun(await api<WorkflowRunInfo>("POST", "/workflows/status", { id: run_id }), true),
-      ),
-  );
+    server.registerTool(
+      "run_workflow",
+      {
+        description:
+          "Start a run of a workflow. Returns at once; when the run ends you get a message with its outcome. Do not wait or poll for it.",
+        inputSchema: {
+          name: z.string(),
+          input: z.string().optional().describe("What the run is about; steps receive it."),
+        },
+      },
+      ({ name, input }) =>
+        tool(async () => {
+          const run = await api<WorkflowRunInfo>("POST", "/workflows/run", {
+            from: agentId,
+            name,
+            input,
+          });
+          return `Started. You will get a message when it ends.\n${describeRun(run)}`;
+        }),
+    );
+  }
 
-  server.registerTool(
-    "workflow_definition",
-    {
-      description:
-        "Get the definition a workflow run is working from, as TOML. It is the run's own copy; read it before edit_workflow.",
-      inputSchema: { run_id: z.number().int() },
-    },
-    ({ run_id }) =>
-      tool(async () => {
-        const { definition } = await api<{ definition: string }>("POST", "/workflows/definition", {
-          id: run_id,
-        });
-        return definition;
-      }),
-  );
+  // What reads and changes a run: for a session that can start one, and for a step of one.
+  if (!options.noSpawn || options.step) {
+    server.registerTool(
+      "workflow_status",
+      {
+        description: "Show a workflow run: the state of each step and the results so far.",
+        inputSchema: { run_id: z.number().int() },
+      },
+      ({ run_id }) =>
+        tool(async () =>
+          describeRun(
+            await api<WorkflowRunInfo>("POST", "/workflows/status", { id: run_id }),
+            true,
+          ),
+        ),
+    );
 
-  server.registerTool(
-    "edit_workflow",
-    {
-      description:
-        "Change a workflow run in progress by replacing its definition (the full TOML, as workflow_definition gives it, with your changes). Steps that have not started follow the new text. A changed step that has started runs again, with every started step after it, and agents working on those are stopped, so change only what you mean to. The user is told what you changed.",
-      inputSchema: { run_id: z.number().int(), definition: z.string() },
-    },
-    ({ run_id, definition }) =>
-      tool(async () => {
-        const edit = await api<WorkflowEdit>("POST", "/workflows/edit", {
-          id: run_id,
-          definition,
-          from: agentId,
-        });
-        if (edit.changes.length === 0) return "Nothing changed: the definition is the same.";
-        return `${edit.changes.join("\n")}\n\n${describeRun(edit.run)}`;
-      }),
-  );
+    server.registerTool(
+      "workflow_definition",
+      {
+        description:
+          "Get the definition a workflow run is working from, as TOML. It is the run's own copy; read it before edit_workflow.",
+        inputSchema: { run_id: z.number().int() },
+      },
+      ({ run_id }) =>
+        tool(async () => {
+          const { definition } = await api<{ definition: string }>(
+            "POST",
+            "/workflows/definition",
+            {
+              id: run_id,
+            },
+          );
+          return definition;
+        }),
+    );
 
-  server.registerTool(
-    "complete_step",
-    {
-      description:
-        "Finish the workflow step you were started for. The result is handed to the steps that follow, so make it complete and self-contained. Your session ends after this unless the workflow keeps it.",
-      inputSchema: { result: z.string() },
-    },
-    ({ result }) =>
-      tool(async () => {
-        await api("POST", "/workflows/step/complete", { agentId, result });
-        return "Step completed.";
-      }),
-  );
+    server.registerTool(
+      "edit_workflow",
+      {
+        description:
+          "Change a workflow run in progress by replacing its definition (the full TOML, as workflow_definition gives it, with your changes). Steps that have not started follow the new text. A changed step that has started runs again, with every started step after it, and agents working on those are stopped, so change only what you mean to. The user is told what you changed.",
+        inputSchema: { run_id: z.number().int(), definition: z.string() },
+      },
+      ({ run_id, definition }) =>
+        tool(async () => {
+          const edit = await api<WorkflowEdit>("POST", "/workflows/edit", {
+            id: run_id,
+            definition,
+            from: agentId,
+          });
+          if (edit.changes.length === 0) return "Nothing changed: the definition is the same.";
+          return `${edit.changes.join("\n")}\n\n${describeRun(edit.run)}`;
+        }),
+    );
+  }
 
-  server.registerTool(
-    "request_changes",
-    {
-      description:
-        "Only for a workflow step that reviews another step (your first prompt says so): send the reviewed work back for another pass instead of approving it. The feedback goes to the agent that did the work, so say exactly what must change. Your session ends after this; the next review pass is told what you asked for.",
-      inputSchema: { feedback: z.string() },
-    },
-    ({ feedback }) =>
-      tool(async () => {
-        await api("POST", "/workflows/step/changes", { agentId, feedback });
-        return "Changes requested.";
-      }),
-  );
+  // Ending a step is for a session the workflow engine started as one.
+  if (options.step) {
+    server.registerTool(
+      "complete_step",
+      {
+        description:
+          "Finish the workflow step you were started for. The result is handed to the steps that follow, so make it complete and self-contained. Your session ends after this unless the workflow keeps it.",
+        inputSchema: { result: z.string() },
+      },
+      ({ result }) =>
+        tool(async () => {
+          await api("POST", "/workflows/step/complete", { agentId, result });
+          return "Step completed.";
+        }),
+    );
 
-  server.registerTool(
-    "fail_step",
-    {
-      description:
-        "Give up on the workflow step you were started for, with the reason. The workflow run fails. Use ask first if a decision from someone could unblock you.",
-      inputSchema: { reason: z.string() },
-    },
-    ({ reason }) =>
-      tool(async () => {
-        await api("POST", "/workflows/step/fail", { agentId, reason });
-        return "Step marked as failed.";
-      }),
-  );
+    server.registerTool(
+      "request_changes",
+      {
+        description:
+          "Only for a workflow step that reviews another step (your first prompt says so): send the reviewed work back for another pass instead of approving it. The feedback goes to the agent that did the work, so say exactly what must change. Your session ends after this; the next review pass is told what you asked for.",
+        inputSchema: { feedback: z.string() },
+      },
+      ({ feedback }) =>
+        tool(async () => {
+          await api("POST", "/workflows/step/changes", { agentId, feedback });
+          return "Changes requested.";
+        }),
+    );
+
+    server.registerTool(
+      "fail_step",
+      {
+        description:
+          "Give up on the workflow step you were started for, with the reason. The workflow run fails. Use ask first if a decision from someone could unblock you.",
+        inputSchema: { reason: z.string() },
+      },
+      ({ reason }) =>
+        tool(async () => {
+          await api("POST", "/workflows/step/fail", { agentId, reason });
+          return "Step marked as failed.";
+        }),
+    );
+  }
 
   return server;
 }
@@ -903,6 +924,7 @@ export async function runMcp(env: Env = process.env): Promise<void> {
     noReport: env.DWA_NO_REPORT === "1",
     lead: env.DWA_LEAD === "1",
     noSpawn: env.DWA_NO_SPAWN === "1",
+    step: env.DWA_STEP === "1",
   });
   reportReady(server, agentId, api);
   await server.connect(new StdioServerTransport());

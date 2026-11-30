@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { TmuxRunner } from "../src/tmux/driver.ts";
 import { WORKSPACE_WINDOW } from "../src/tmux/layout.ts";
 
@@ -33,6 +34,12 @@ function command(args: string[]): { argv: string[]; env: Record<string, string> 
  */
 export class FakeTmux {
   readonly calls: string[][] = [];
+  /** The texts loaded into a paste buffer, in order: what was typed into sessions. */
+  readonly loaded: string[] = [];
+  /** Set to make `load-buffer` fail with this message. */
+  failLoad: string | null = null;
+  /** How a file given to `load-buffer` is read; replaced where a test keeps its files in memory. */
+  readFile: (path: string) => string = (path) => readFileSync(path, "utf8");
   readonly panes = new Map<string, FakePane>();
   session = false;
   /** The workspace window's size, as `display-message` reports it. Set by a test. */
@@ -154,12 +161,16 @@ export class FakeTmux {
         return args.includes("-p") && args.some((arg) => arg.includes("window_width"))
           ? `${this.size.width} ${this.size.height} ${this.zoomed ? 1 : 0}`
           : "";
+      case "load-buffer": {
+        if (this.failLoad) throw new Error(this.failLoad);
+        this.loaded.push(this.readFile(args.at(-1) as string));
+        return "";
+      }
       case "set":
       case "set-hook":
       case "run-shell":
       case "display-popup":
       case "detach-client":
-      case "set-buffer":
       case "paste-buffer":
       case "send-keys":
         return "";

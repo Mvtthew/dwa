@@ -56,6 +56,7 @@ beforeEach(() => {
   config = structuredClone(baseConfig);
   tmux = new FakeTmux();
   files = new Map();
+  tmux.readFile = (path) => files.get(path) ?? "";
   links = new Map();
   scheduled = [];
   taskTimers = [];
@@ -352,6 +353,42 @@ describe("agents", () => {
     expect(agent.task).toBe("find the bug");
   });
 
+  test("only a step of a workflow run is given the tools that end a step", async () => {
+    await workspace.up();
+    const file = (id: string, name: string) =>
+      files.get(`/project/.dwa/run/agents/${id}/${name}`) ?? "";
+    const plain = await workspace.spawn({ role: "explore", task: "look" });
+    const step = await workspace.spawn({ role: "explore", task: "look" }, undefined, true);
+    expect(file(plain.id, "mcp.json")).not.toContain("DWA_STEP");
+    expect(file(plain.id, "prompt.md")).not.toContain("complete_step");
+    expect(file(step.id, "mcp.json")).toContain('"DWA_STEP": "1"');
+    expect(file(step.id, "prompt.md")).toContain("complete_step / fail_step");
+  });
+
+  test("a task of any length is typed in: it goes through a file, not an argument", async () => {
+    await workspace.up();
+    const task = "read the plan and do part 3. ".repeat(1500);
+    const agent = await workspace.spawn({ role: "explore", task });
+    workspace.ready(agent.id);
+    taskTimers[1]?.run();
+    await Bun.sleep(400);
+    expect(tmux.loaded.at(-1)).toBe(task);
+    expect(tmux.commands("load-buffer").at(-1)).not.toContain(task);
+  });
+
+  test("a task that cannot be typed in is reported, not lost quietly", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ role: "explore", task: "find the bug" });
+    tmux.failLoad = "no room";
+    workspace.ready(agent.id);
+    taskTimers[1]?.run();
+    await Bun.sleep(50);
+    const told = workspace.messaging.inbox(5).map((message) => message.body);
+    expect(told.some((body) => body.includes(`"${agent.name}"`) && body.includes("no room"))).toBe(
+      true,
+    );
+  });
+
   test("the task is typed in once the session's dwa tools have connected", async () => {
     await workspace.up();
     const agent = await workspace.spawn({ role: "explore", task: "find the bug" });
@@ -362,7 +399,7 @@ describe("agents", () => {
     expect(taskTimers.map((timer) => timer.ms)).toEqual([20_000, 500]);
     taskTimers[1]?.run();
     await Bun.sleep(400);
-    expect(tmux.commands("set-buffer").at(-1)?.at(-1)).toBe("find the bug");
+    expect(tmux.loaded.at(-1)).toBe("find the bug");
     expect(tmux.commands("paste-buffer").at(-1)).toContain(agent.paneId);
     expect(tmux.commands("send-keys").at(-1)).toEqual(["send-keys", "-t", agent.paneId, "Enter"]);
 
@@ -379,7 +416,7 @@ describe("agents", () => {
     const agent = await workspace.spawn({ role: "explore", task: "find the bug" });
     taskTimers[0]?.run();
     await Bun.sleep(400);
-    expect(tmux.commands("set-buffer").at(-1)?.at(-1)).toBe("find the bug");
+    expect(tmux.loaded.at(-1)).toBe("find the bug");
 
     // A session without a task waits for nothing, and one that is gone gets nothing.
     const idle = await workspace.spawn({ name: "idle" });
@@ -1728,7 +1765,7 @@ describe("messaging", () => {
     expect(store.pendingMessages(fresh.id)).toHaveLength(1);
     scheduled.at(-1)?.();
     await Bun.sleep(400);
-    expect(tmux.commands("set-buffer").at(-1)?.at(-1)).toBe("[dwa] Message from the user:\nhello");
+    expect(tmux.loaded.at(-1)).toBe("[dwa] Message from the user:\nhello");
     expect(handed).toBeNull();
 
     // A message that was waiting when the hook connects is pasted too.
@@ -1740,9 +1777,7 @@ describe("messaging", () => {
     expect(store.pendingMessages(late.id)).toHaveLength(1);
     scheduled.at(-1)?.();
     await Bun.sleep(400);
-    expect(tmux.commands("set-buffer").at(-1)?.at(-1)).toBe(
-      "[dwa] Message from the user:\nearly bird",
-    );
+    expect(tmux.loaded.at(-1)).toBe("[dwa] Message from the user:\nearly bird");
   });
 
   test("without a hook, a message is pasted into an idle session and queued for a busy one", async () => {
@@ -1758,7 +1793,7 @@ describe("messaging", () => {
     m.flush(rev);
     scheduled.at(-1)?.();
     await Bun.sleep(400);
-    expect(tmux.commands("set-buffer").at(-1)?.at(-1)).toBe("[dwa] Message from the user:\nhello");
+    expect(tmux.loaded.at(-1)).toBe("[dwa] Message from the user:\nhello");
     expect(tmux.commands("paste-buffer")).toHaveLength(1);
     expect(tmux.commands("send-keys").at(-1)?.at(-1)).toBe("Enter");
     expect(store.pendingMessages(rev)).toEqual([]);

@@ -62,7 +62,7 @@ beforeEach(async () => {
     return handler((body ?? {}) as Record<string, unknown>) as T;
   };
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createMcpServer("agent-1", api).connect(serverSide);
+  await createMcpServer("agent-1", api, { step: true }).connect(serverSide);
   client = new Client({ name: "test", version: "0" });
   await client.connect(clientSide);
 });
@@ -359,12 +359,53 @@ test("a session another one started that does not lead is not offered the tools 
   await worker.connect(clientSide);
   const names = (await worker.listTools()).tools.map((tool) => tool.name);
   const others = (await client.listTools()).tools.map((tool) => tool.name);
+  // Nor the tools of workflows, which it cannot start, nor those that end a step it is not.
   expect(others.filter((name) => !names.includes(name)).sort()).toEqual([
+    "complete_step",
+    "edit_workflow",
+    "fail_step",
     "list_roles",
+    "list_workflows",
+    "request_changes",
+    "run_workflow",
+    "save_role",
+    "save_workflow",
     "spawn_agent",
     "stop_agent",
+    "workflow_definition",
+    "workflow_status",
   ]);
   expect(names).toContain("finish_task");
+});
+
+test("a step of a run has the tools that end it and read the run, whoever started the run", async () => {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer("step", api, { noSpawn: true, step: true }).connect(serverSide);
+  const step = new Client({ name: "test", version: "0" });
+  await step.connect(clientSide);
+  const names = (await step.listTools()).tools.map((tool) => tool.name);
+  expect(names).toEqual(
+    expect.arrayContaining([
+      "complete_step",
+      "fail_step",
+      "request_changes",
+      "workflow_status",
+      "workflow_definition",
+      "edit_workflow",
+    ]),
+  );
+  expect(names).not.toContain("run_workflow");
+  expect(names).not.toContain("save_role");
+});
+
+test("a session that is no step is not sent the tools that end one", async () => {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer("plain", api).connect(serverSide);
+  const plain = new Client({ name: "test", version: "0" });
+  await plain.connect(clientSide);
+  const names = (await plain.listTools()).tools.map((tool) => tool.name);
+  expect(names).toContain("run_workflow");
+  expect(names).not.toContain("complete_step");
 });
 
 describe("the tools of a session that leads", () => {
@@ -381,7 +422,12 @@ describe("the tools of a session that leads", () => {
       "cancel_workflow",
       "restart_agent",
     ]);
-    expect(others.filter((name) => !names.includes(name))).toEqual([]);
+    // The other session here is a step of a run; a leader is none and ends none.
+    expect(others.filter((name) => !names.includes(name)).sort()).toEqual([
+      "complete_step",
+      "fail_step",
+      "request_changes",
+    ]);
   });
 
   test("list_agents says who started an agent, its task and what it has used", async () => {

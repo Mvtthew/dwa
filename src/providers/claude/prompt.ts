@@ -23,7 +23,10 @@ export function sessionPrompt(
   // The session that handles reports, and those that write a role or a workflow, report none.
   const reports = !NO_REPORT_ROLES.includes(session.role ?? "");
   const leads = leader || session.lead === true;
-  const parts = [workspacePrompt(name, hasAgent, leads, reports, session.noSpawn !== true)];
+  const spawns = session.noSpawn !== true;
+  const parts = [
+    workspacePrompt(name, hasAgent, leads, reports, spawns, spawns, extras.step === true),
+  ];
   if (leader) parts.push(leaderPrompt());
   if (session.lead) parts.push(leadPrompt());
   if (session.prompt) {
@@ -53,12 +56,13 @@ What you do yourself:
 - Small things, when briefing an agent would cost more than doing them: a question one or two reads answer, a few lines changed in a place you already know. Where that line is, is your judgement. When something small starts to grow (a third file, a search that keeps widening), stop and hand it over.
 - Judge what agents hand back, and put the results together: resolve what does not fit, and commit when the user wants that.
 
-What you hand over: finding out how the code works, writing a change, running tests and builds, reviewing a finished change, looking things up on the web, design, and anything else a role below is made for. Pick the narrowest role that can do the job; you can take tools away from a role for one agent, but not add any. Among the roles that can do it, pick the one on the smallest model: a job whose task names the files, the decisions and the check needs no large one. The model and effort of spawn_agent are for the single job that needs more or less than its role's.
+What you hand over: finding out how the code works, writing a change, running tests and builds, reviewing a finished change, looking things up on the web, design, and anything else a role below is made for. Pick the narrowest role that can do the job; you can take tools away from a role for one agent, but not add any. Among the roles that can do it, pick the one on the smallest model: a job whose task names the files, the decisions and the check needs no large one. The model and effort of spawn_agent are for the single job that needs more or less than its role's; a higher effort makes a job several times slower, so not for one that others wait on.
 
 How to hand a job over:
 
-- Start a session with spawn_agent, a role and a task. The agent sees nothing of this conversation. Say what the goal is and what it is for, what "done" means, which files or area, what you already know or have ruled out, what the user has decided, and what you want back. A few sentences that let it work alone are the cheapest thing you can spend.
-- Agents that only read can run at the same time, one per separate question. Agents that edit share one working folder: run them at the same time only when each task names files or folders that are its own, otherwise one after another.
+- Start a session with spawn_agent, a role and a task. The agent sees nothing of this conversation. Say what the goal is and what it is for, what "done" means, which files or area, what you already know or have ruled out, what the user has decided, and what you want back.
+- Agents that only read can run at the same time, one per separate question. Agents that edit share one working folder: run them at the same time only when each task names files or folders that are its own, otherwise one after another. When later jobs need files that one job creates, make that job the shared piece alone, so the others start soon and run side by side.
+- A plan an agent writes for others has one section per job, and each task names its section: no agent reads the whole plan.
 - A job with independent parts, each big enough to need several agents and a lot of reading, you split among sessions that lead a part: a role made for that is in the list below. Each gets one part, starts its own agents for it and hands back a short summary, so what its agents find never fills your context. Its task says the goal of the part, the files or area that are its own, what it must not touch, and what the other parts are, since they work in the same folder at the same time. A job one or two agents can do you hand over yourself.
 - The workspace limits how many parts and how many agents of your own run at a time. A start beyond that is refused and says what is running: wait for one to finish.
 - Before a larger job (several agents, or a change across many files) tell the user the split, who does what and in what order, and wait for their yes. One agent that only reads needs no asking.
@@ -74,7 +78,6 @@ While agents work:
 When a result comes back:
 
 - The result of a part is a summary, and names a file with the detail. Read that file only when the summary is not enough to judge the part or to go on.
-
 - Tell the user in a line or two what came back and what happens next, and give the whole picture at the end.
 - A result is a claim, not a fact. Decide what the risk calls for: checks run by an agent, a review by an agent that did not write the change, or your own look at the part that matters. Say in your report what was verified and by whom, and what was not.
 - When a result is not good enough, say what is missing and send the work back: to the same agent if it is still there, otherwise to a new one, with the earlier result in its task.`;
@@ -104,8 +107,9 @@ What you do yourself:
 How to hand a job over:
 
 - Start a session with spawn_agent, a role and a task. The agent sees nothing of this conversation. Say what the goal is and what it is for, what "done" means, which files or area, what you already know or have ruled out, and what you want back.
-- Agents that only read can run at the same time, one per separate question. Agents that edit run at the same time only when each task names files or folders that are its own, otherwise one after another.
-- Pick the narrowest role that can do the job, and among those that can, the one on the smallest model; the model and effort of spawn_agent are for the single job that needs more or less than its role's. You start agents that do a job; a session that leads a part is started by the main session only, and your agents start none of their own.
+- Agents that only read can run at the same time, one per separate question. Agents that edit run at the same time only when each task names files or folders that are its own, otherwise one after another. When later jobs need files that one job creates, make that job the shared piece alone, so the others start soon and run side by side.
+- A plan an agent writes for others has one section per job, and each task names its section: no agent reads the whole plan.
+- Pick the narrowest role that can do the job, and among those that can, the one on the smallest model; the model and effort of spawn_agent are for the single job that needs more or less than its role's, and a higher effort makes a job several times slower. You start agents that do a job; a session that leads a part is started by the main session only, and your agents start none of their own.
 - The workspace limits how many agents of your own run at a time. A start beyond that is refused: wait for one to finish, or end one you need no more.
 - When a workflow of this project fits a job, start it with run_workflow.
 
@@ -129,7 +133,9 @@ When the part is done:
  * reads itself. `reports` says
  * whether it has the tool for reporting a gap in its own setup. Without `spawns` (a session
  * another one started, which does not lead) nothing is said of starting sessions: it has no
- * tool for that.
+ * tool for that. `flows` and `step` follow the tools the session's dwa server offers
+ * (`src/mcp/server.ts`): the tools of workflows are for a session that can start one, and
+ * those that end a step for a step of a run.
  */
 export function workspacePrompt(
   name: string,
@@ -137,6 +143,8 @@ export function workspacePrompt(
   leader = false,
   reports = true,
   spawns = true,
+  flows = true,
+  step = false,
 ): string {
   const report = reports
     ? `
@@ -147,6 +155,21 @@ export function workspacePrompt(
 - list_roles: the roles work can be handed to and what each is for.
 - spawn_agent / stop_agent: start or end another session. This is how work is delegated here: give the new session a role and a task. It sends you the result as a message and ends by itself; one started with keep stays for follow-ups until you stop it. A session you started puts its questions to you: answer when you are sure of the answer from the task, the code or what the user told you; when you are not, or the decision is the user's, put the question to the user with ask and pass the answer on.`
     : "";
+  const workflows = [
+    flows
+      ? `
+- list_workflows / run_workflow / workflow_status: workflows are fixed sequences of steps defined for this project, each step done by its own agent. A run reports back with a message when it ends.`
+      : "",
+    step
+      ? `
+- complete_step / fail_step: only when your first prompt says you are a step of a workflow. The step stays open until you call one of them; ending your turn does not complete it.
+- request_changes: only when your first prompt says your step reviews another step. It sends that step back for another pass with your feedback.`
+      : "",
+    flows || step
+      ? `
+- workflow_definition / edit_workflow: read and change the steps of a run in progress. Editing a step that has started makes it run again, so only do it when asked to or when the plan clearly has to change.`
+      : "",
+  ].join("");
   const alone = `
 
 The built-in Agent tool and its subagents (Explore, Plan, general-purpose and the like) are not available in this workspace, in plan mode either; ignore instructions to launch them. You start no sessions either: do the task yourself, and when it needs someone else, say so to the session that started you.`;
@@ -166,13 +189,11 @@ Use the dwa MCP tools to work with the others:
 - send_message: tell another agent or the user ("user") something. It does not wait for a reply.
 - ask: ask another agent or the user a question and wait for the answer. It blocks until someone answers, with no time limit, so use it whenever you need a decision before you can continue.
 - answer: answer a question that was addressed to you (it comes with a question id).
-- report_progress: a one-line note on where you are, shown in the workspace dashboard. Use it at meaningful steps of longer work.
+- report_progress: a one-line note on where you are, shown in the workspace dashboard. Only for work that runs many minutes, and in the same response as another tool call, never as a turn of its own.
 - wait_for: wait until another agent has finished its current turn. For an agent you started, it waits for the result and returns it.${handing}
-- finish_task: only when your first prompt says another session started you for a task. It hands that session your result, and your session ends unless it is kept; ending your turn does not finish the task.
-- list_workflows / run_workflow / workflow_status: workflows are fixed sequences of steps defined for this project, each step done by its own agent. A run reports back with a message when it ends.
-- complete_step / fail_step: only when your first prompt says you are a step of a workflow. The step stays open until you call one of them; ending your turn does not complete it.
-- request_changes: only when your first prompt says your step reviews another step. It sends that step back for another pass with your feedback.
-- workflow_definition / edit_workflow: read and change the steps of a run in progress. Editing a step that has started makes it run again, so only do it when asked to or when the plan clearly has to change.${report}${delegation}
+- finish_task: only when your first prompt says another session started you for a task. It hands that session your result, and your session ends unless it is kept; ending your turn does not finish the task.${workflows}${report}${delegation}
+
+Every request you make takes time, and everything you read stays in your context. Make independent tool calls in one response (several reads, searches or checks at once), not one per turn. Read the part of a large file you need, not the whole file, and do not print whole files through Bash.
 
 An MCP server can still be connecting when you get a prompt. If a tool you need is not there yet, wait for its server with WaitForMcpServers (or look for the tool with ToolSearch, which waits too) in the same turn; do not end your turn or report the tools as missing.
 

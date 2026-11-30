@@ -138,10 +138,11 @@ describe("a session another session starts", () => {
     const task = store.getRunning(dev.id)?.task ?? "";
     expect(task).toStartWith('Do dev\n\n---\n[dwa] "main" started you for this task');
     // Only the session the user talks to leads: an agent does its task itself.
-    expect(task).toContain(
-      "Do the task yourself, in this session: do not start agents of your own",
-    );
-    expect(task).toContain('call the dwa tool "finish_task" with the result');
+    expect(task).toContain("Work in this session only");
+    expect(task).toContain('call the dwa tool "finish_task"');
+    // The result stays in the starter's context: short, with a document in the report file.
+    expect(task).toContain("a few lines that stand alone");
+    expect(task).toContain('goes into "report"');
     expect(task).toContain("Your session ends after that.");
 
     const kept = await handOver("kept", MAIN, { keep: true });

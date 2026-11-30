@@ -4,20 +4,21 @@ Experiments run on 2026-11-24 with Claude Code 2.1.331, tmux 3.8, Bun 1.4.3 on m
 
 ## Summary
 
-| Spike | Question                                                                                          | Result                                                                                                            |
-| ----- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| S1    | Does Claude Code run well in the private tmux server, and can an agent pane be opened under main? | Yes for everything that can be checked from a script. Real-keyboard checks still to do by hand.                   |
-| S2    | Can agent state come from hooks and the statusline alone?                                         | Yes.                                                                                                              |
-| S3    | Can a message be delivered to a running session, including an idle one?                           | Yes, three ways. The raw inbox socket is not usable.                                                              |
-| S4    | Can an `ask` tool call block with no timeout?                                                     | Yes for the 35 minutes tested, past both default limits. The longest possible wait is still unmeasured.           |
-| S5    | Can a session be cut off from the user-level Claude setup and given only chosen capabilities?     | Yes, with flags plus four keys in the generated settings. Built-in skills and plugins need a decision.            |
-| S6    | Can what a running session may use be changed, live or by restarting it with its conversation?    | Live only through the PreToolUse hook. Everything else by a resume restart, with one extra flag.                  |
-| S7    | Does a program in a dwa popup get mouse presses, drags and the wheel?                             | Yes, with popup-relative coordinates. A release outside the popup is lost.                                        |
-| S8    | When do the tools of an MCP server that connects after the first request reach the session?       | Only with a prompt from the prompt box or a tool result, never on a turn started by a hook.                       |
-| S9    | What does a short list of built-in tools save, and can built-in skills be kept out for good?      | About 16k tokens per session. All 20 skills switch off by id; the hook sees the name of any other.                |
-| S11   | Can a hook hand the model a reminder without refusing the tool call?                              | Yes: `additionalContext` after a tool call, also a failed one. Nothing is shown on screen.                        |
-| S12   | Does the Claude command's browser integration work under dwa's isolation flags?                   | Yes, with `--chrome` alone. Tools that only look run without an allow rule; tools that act need one in `dontAsk`. |
-| S13   | Can one generated layout string set every pane of the workspace window at once?                   | Yes, with `select-layout` and the old string format. Cells go by pane order. A resize hook fires once per size.   |
+| Spike | Question                                                                                          | Result                                                                                                                |
+| ----- | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| S1    | Does Claude Code run well in the private tmux server, and can an agent pane be opened under main? | Yes for everything that can be checked from a script. Real-keyboard checks still to do by hand.                       |
+| S2    | Can agent state come from hooks and the statusline alone?                                         | Yes.                                                                                                                  |
+| S3    | Can a message be delivered to a running session, including an idle one?                           | Yes, three ways. The raw inbox socket is not usable.                                                                  |
+| S4    | Can an `ask` tool call block with no timeout?                                                     | Yes for the 35 minutes tested, past both default limits. The longest possible wait is still unmeasured.               |
+| S5    | Can a session be cut off from the user-level Claude setup and given only chosen capabilities?     | Yes, with flags plus four keys in the generated settings. Built-in skills and plugins need a decision.                |
+| S6    | Can what a running session may use be changed, live or by restarting it with its conversation?    | Live only through the PreToolUse hook. Everything else by a resume restart, with one extra flag.                      |
+| S7    | Does a program in a dwa popup get mouse presses, drags and the wheel?                             | Yes, with popup-relative coordinates. A release outside the popup is lost.                                            |
+| S8    | When do the tools of an MCP server that connects after the first request reach the session?       | Only with a prompt from the prompt box or a tool result, never on a turn started by a hook.                           |
+| S9    | What does a short list of built-in tools save, and can built-in skills be kept out for good?      | About 16k tokens per session. All 20 skills switch off by id; the hook sees the name of any other.                    |
+| S11   | Can a hook hand the model a reminder without refusing the tool call?                              | Yes: `additionalContext` after a tool call, also a failed one. Nothing is shown on screen.                            |
+| S12   | Does the Claude command's browser integration work under dwa's isolation flags?                   | Yes, with `--chrome` alone. Tools that only look run without an allow rule; tools that act need one in `dontAsk`.     |
+| S13   | Can one generated layout string set every pane of the workspace window at once?                   | Yes, with `select-layout` and the old string format. Cells go by pane order. A resize hook fires once per size.       |
+| S15   | What reaches an isolated session that is in neither its `--tools` list nor its MCP config?        | A built-in plugin's chart tool (1k tokens, removable by id) and, on the larger models, `EndConversation` (1k tokens). |
 
 ## S1. tmux composition
 
@@ -382,3 +383,20 @@ Two questions the code is written to be right about either way, which a spike sh
 
 - **S15. Does the Claude command's `cost.total_cost_usd` go on or start again** after a restart with `--resume`, after a start under a new session id, and after `/clear`? `costAfter` keeps what was counted when the reported total drops, so the sums are right in both cases. The answer decides only whether the status pane's "own" figure should be the raw total, as it is now, or the stored one.
 - **S16. Does the reminder of S11 reach a session that leads a part?** S11 was run on a main session. A subleader's first prompt is pasted (S8) and it may run in another permission mode; the reminder comes back the same way (`additionalContext` on `PostToolUse`), but it has not been watched in such a session.
+
+## S15. Tools that reach a session past its tool list
+
+Run on 2026-11-30 with Claude Code 2.1.332: four real sessions (`~/claude_me`) in a scratch project brought up by dwa itself (`DWA_PROJECT`, a private `XDG_CONFIG_HOME`, `dwa up --no-attach`), and a read of 39 transcripts of another project's sessions. The question came from measuring a worker's first request there: about 22k characters of tool definitions it could not use. Tool lists and sizes are read from the `api-request-shape` records of the transcripts, never from the screen. Scripts are in `spikes/s15/`: `env.sh` sets the scratch environment, `shapes.py` prints a transcript's tool list, definition sizes and usage, `scan.py` lists model against extra tools across a project's transcripts.
+
+| Tool                                 | Size        | Where it comes from                                                                                                                                                         | Can dwa remove it?                                                                                                  |
+| ------------------------------------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `mcp__easel__chart`                  | 4,001 chars | The built-in plugin `cc-plugin-easel@builtin`, on unless a setting switches it off. Its server loads despite `--strict-mcp-config`, and the tool is sent despite `--tools`. | Yes, both tested: `enabledPlugins: { "cc-plugin-easel@builtin": false }` in the generated settings, or a deny rule. |
+| `EndConversation`                    | 4,058 chars | The Claude command adds it on sonnet and opus sessions (every one of the 39 transcripts on those models has it, no haiku session does), whatever `--tools` says.            | Not tested: the deny rule was tried on a haiku session only, which never has the tool.                              |
+| `advisor`, `DeferredToolPlaceholder` | 312 chars   | Sent in every session.                                                                                                                                                      | No: a deny rule did not remove them.                                                                                |
+
+- A user's own setting that switches the built-in plugin off does not reach a session: `--setting-sources project,local` drops it (S5). So the plugin is on in every dwa session unless the generated settings say otherwise.
+- The other built-in plugin ids seen in a user's settings (agents-md, diff, plugin-authoring, telemetry) brought no tools in these requests.
+- A long task (20,076 characters, loaded with `load-buffer` from a file) arrived whole as the session's first prompt, and the daemon logged nothing.
+- A worker another session started had 23 tools and 17.7k tokens in its first request; a leader 33 tools and 22.2k.
+
+What dwa does with it: `OFF_BUILTIN_PLUGINS` (`src/shared/capabilities.ts`) is switched off in every session's generated settings, next to the role's own `off_plugins`. Still open: whether a deny rule removes `EndConversation` on a sonnet session (`dwa agent spawn x --role general --deny-tools EndConversation --task ...`, then `shapes.py` on its transcript).

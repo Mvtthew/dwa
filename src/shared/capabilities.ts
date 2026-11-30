@@ -32,6 +32,15 @@ export const SUBAGENT_TOOLS: readonly string[] = ["Agent", "Workflow"];
 export const SUBAGENT_SKILLS: readonly string[] = ["code-review"];
 
 /**
+ * Plugins built into the Claude command that are on unless a setting says otherwise and bring
+ * tools of their own (a chart tool of about 1k tokens, in every request of every session, past
+ * `--tools` and `--strict-mcp-config`). The user's own setting that switches one off does not
+ * reach a session (`--setting-sources project,local`), so dwa switches them off in every
+ * session's settings. See docs/spikes.md, S15.
+ */
+export const OFF_BUILTIN_PLUGINS: readonly string[] = ["cc-plugin-easel@builtin"];
+
+/**
  * The built-in tools a session has when no layer gives it a `tools` list. Short on purpose: a
  * tool that is not listed does not exist for the session, so a tool a new version of the Claude
  * command brings stays out until a role asks for it, and the definitions of the rest are not

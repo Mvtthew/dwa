@@ -66,21 +66,25 @@ describe("the roles a session can hand work to", () => {
     expect(names(true)).toContain("part");
   });
 
-  test("a role on one line stays on the name's line, a longer one goes beneath it", () => {
+  test("the prompt has one line per role, its first sentence; list_roles has the whole text", () => {
     expect(roleGuidePrompt(guideEntries(context(FILES)))).toBe(
       [
         "# Roles you can hand work to",
         "",
-        "Start one with spawn_agent (role, task). After a name is the model and effort its sessions run with. This list is from the start of your session; list_roles gives the current one.",
+        "Start one with spawn_agent (role, task). After a name is the model and effort its sessions run with. This list is from the start of your session and says of each role only the first line; list_roles gives the current one in full.",
         "",
         "- bare (sonnet)",
         "- developer: Implements a scoped change.",
-        "- explore:",
-        "  Use for questions about the code.",
-        "  Not for changes.",
+        "- explore: Use for questions about the code.",
         "- runner: Runs tests and builds.",
       ].join("\n"),
     );
+    expect(roleGuideList(guideEntries(context(FILES)))).toContain(
+      "- explore:\n  Use for questions about the code.\n  Not for changes.",
+    );
+    const long = roleGuidePrompt([{ name: "wordy", guidance: `${"very ".repeat(60)}long.` }]);
+    expect(long.split("\n").at(-1)?.length).toBeLessThan(180);
+    expect(long).toEndWith("…");
   });
 
   test("a file that does not parse is left out of the prompt and named by the list", () => {

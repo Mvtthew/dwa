@@ -851,6 +851,7 @@ export class Workflows {
               task: this.task(run, row, renderPrompt(step.prompt, run.input, results)),
             },
             run.startedBy === USER ? undefined : run.startedBy,
+            true,
           );
           store.setStepAgent(runId, stepId, agent.id);
         } catch (error) {
