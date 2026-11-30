@@ -202,13 +202,8 @@ export class Delegation {
       // The feed has the result as an item of its own, with the whole text.
       workspace.messaging.send(agentId, to, lines.join("\n"), { feed: false });
       store.setResultLine(agentId, snippet(result));
-      // The user is told what a part came to, not what each of its agents did: the feed has that.
-      if (to !== USER && workspace.standing(row.spawnedBy) !== "lead") {
-        const line = snippet(result) ?? "";
-        workspace.messaging.send(agentId, USER, `${keep ? "reported" : "finished"}: ${line}`, {
-          feed: false,
-        });
-      }
+      // The user gets no message of their own for a result that went to a session: the feed
+      // and the agents pane have it, and the inbox is for what is addressed to the user.
       workspace.feed.add({
         kind: "finish",
         agentId,

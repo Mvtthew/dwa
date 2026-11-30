@@ -281,7 +281,7 @@ describe("who may start agents", () => {
 });
 
 describe("finish_task", () => {
-  test("hands the result to the spawner, tells the user and ends the session", async () => {
+  test("hands the result to the spawner, without a message to the user, and ends the session", async () => {
     const dev = await handOver("dev");
     expect(await delegation.finish(dev.id, "Fixed the parser.\nTests pass.")).toBe(
       "Result delivered to main. This session ends now.",
@@ -290,7 +290,7 @@ describe("finish_task", () => {
     expect(mail(MAIN)).toEqual([
       'Result of "dev" (its session has ended):\n\nFixed the parser.\nTests pass.',
     ]);
-    expect(inbox()).toEqual(["dev: finished: Fixed the parser."]);
+    expect(inbox()).toEqual([]);
     // Ended as any stopped session: the row stays, with what a later reopening needs.
     expect(store.handover(dev.id)).toMatchObject({ state: "stopped", spawnedBy: MAIN });
     expect(store.handover(dev.id)?.finishedAt).not.toBeNull();
@@ -311,7 +311,7 @@ describe("finish_task", () => {
     await turnEnds(dev.id);
     expect(mail(dev.id)).toEqual([]);
     await delegation.finish(dev.id, "Second.");
-    expect(inbox()).toEqual(["dev: reported: First.", "dev: reported: Second."]);
+    expect(inbox()).toEqual([]);
     expect(await names()).toEqual(["dev"]);
   });
 
@@ -364,7 +364,7 @@ describe("a session that leads a part", () => {
     expect(mail(MAIN)).toEqual([
       'Result of "api" (its session has ended):\n\nThe API part is done.',
     ]);
-    expect(inbox()).toEqual(["api: finished: The API part is done."]);
+    expect(inbox()).toEqual([]);
     expect(await names()).toEqual([]);
   });
 
