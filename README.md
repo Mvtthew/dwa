@@ -88,7 +88,7 @@ From a shell, without any model call:
 ```sh
 bun run dwa agent send dev "the API changed, re-read docs/api.md"
 bun run dwa ask reviewer "is the migration safe to run?"   # waits and prints the answer
-bun run dwa answer                  # walk through open questions (also Ctrl+Q then q)
+bun run dwa answer                  # walk through open questions (Ctrl+Q then q opens them in a popup; esc hides it, they stay open)
 bun run dwa answer 3                # show question 3 and read the answer
 bun run dwa answer 3 "use postgres" # answer question 3 directly
 bun run dwa inbox                   # messages agents sent to you

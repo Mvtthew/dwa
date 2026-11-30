@@ -460,10 +460,11 @@ export type WizardKind =
   | "feed"
   | "leader"
   | "limits"
-  | "fixes";
+  | "fixes"
+  | "questions";
 
-/** Everything the daemon can show in a popup: the wizards, the question queue, the command menu. */
-export type PopupKind = WizardKind | "questions" | "palette";
+/** Everything the daemon can show in a popup: the wizards and the command menu. */
+export type PopupKind = WizardKind | "palette";
 
 export const POPUP_KINDS: readonly PopupKind[] = [
   "workflows",

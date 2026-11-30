@@ -4,7 +4,13 @@ import { createTestRenderer } from "@opentui/core/testing";
 import type { AgentInfo, WorkflowRunInfo, WorkspaceState } from "../src/shared/protocol.ts";
 import { leaderScreen } from "../src/ui/tool-screens.ts";
 import { createWizard, type Row, type Screen } from "../src/ui/wizard.ts";
-import { agentScreen, menuScreen, type WizardApi, workflowsScreen } from "../src/ui/wizards.ts";
+import {
+  agentScreen,
+  menuScreen,
+  questionsScreen,
+  type WizardApi,
+  workflowsScreen,
+} from "../src/ui/wizards.ts";
 
 interface Call {
   path: string;
@@ -176,6 +182,81 @@ describe("the new-agent wizard", () => {
   });
 });
 
+describe("the questions wizard", () => {
+  const question = (id: number, to: string, options: string[] = []) => ({
+    id,
+    from: "dev",
+    to,
+    fromId: "a1",
+    toId: to,
+    question: `question ${id}`,
+    options,
+    createdAt: 0,
+  });
+  const labels = (screen: Screen) =>
+    screen.rows.map((row) =>
+      row.kind === "button" ? `[${row.label}]` : row.kind === "input" ? "<input>" : textOf(row),
+    );
+
+  test("shows the user's question first, with its suggested answers, and Later answers nothing", async () => {
+    const open = [question(1, "rev"), question(2, "user", ["yes", "no"])];
+    const { api, calls } = fakeApi({ "/state": () => ({ questions: open }) });
+    const screen = await questionsScreen(api, undefined, 0);
+    expect(labels(screen)).toEqual([
+      "#2  dev asks you  just now  (1 of 2)",
+      "question 2",
+      "",
+      "[yes]",
+      "[no]",
+      "<input>",
+      "[Send]",
+      "[Next question]",
+      "[Later]",
+    ]);
+    expect(await press(screen, "Later")).toEqual({ close: true });
+    expect(calls.map((call) => call.path)).toEqual(["/state"]);
+  });
+
+  test("Next question moves on without answering, and comes round again", async () => {
+    const open = [question(1, "rev"), question(2, "user")];
+    const { api, calls } = fakeApi({ "/state": () => ({ questions: open }) });
+    const first = await questionsScreen(api, undefined, 0);
+    const second = await press(first, "Next question");
+    if (!("home" in second)) throw new Error("no screen");
+    expect(textOf(second.home.rows[1] as Row)).toBe("question 1");
+    const again = await press(second.home, "Next question");
+    if (!("home" in again)) throw new Error("no screen");
+    expect(textOf(again.home.rows[1] as Row)).toBe("question 2");
+    expect(calls.some((call) => call.path === "/questions/answer")).toBe(false);
+  });
+
+  test("an answer is sent and the next open question shown; the last one closes the popup", async () => {
+    let open = [question(2, "user", ["yes"]), question(3, "user")];
+    const { api, calls } = fakeApi({
+      "/state": () => ({ questions: open }),
+      "/questions/answer": (body) => {
+        open = open.filter((entry) => entry.id !== body.id);
+        return {};
+      },
+    });
+    const first = await questionsScreen(api, undefined, 0);
+    const after = await press(first, "yes");
+    expect(calls.at(-2)).toEqual({ path: "/questions/answer", body: { id: 2, answer: "yes" } });
+    if (!("home" in after)) throw new Error("no screen");
+    expect(textOf(after.home.rows[1] as Row)).toBe("question 3");
+    await expect(press(after.home, "Send", { answer: "  " })).rejects.toThrow(
+      "Type an answer first",
+    );
+    expect(await press(after.home, "Send", { answer: " use postgres " })).toEqual({ close: true });
+    expect(calls.at(-2)?.body).toEqual({ id: 3, answer: "use postgres" });
+  });
+
+  test("says so when nothing is open", async () => {
+    const { api } = fakeApi({ "/state": () => ({ questions: [] }) });
+    expect(labels(await questionsScreen(api))).toEqual(["No open questions.", "[Close]"]);
+  });
+});
+
 describe("the menu", () => {
   const session = (name: string, extra: Partial<AgentInfo> = {}) =>
     ({
@@ -196,7 +277,15 @@ describe("the menu", () => {
     }) as WorkspaceState;
 
   test("lists the sessions and what the workspace can do", async () => {
-    const { api } = fakeApi({ "/state": () => state({ questions: [{}, {}] as never }) });
+    const { api } = fakeApi({
+      "/state": () =>
+        state({
+          questions: [
+            { id: 1, to: "user", options: [] },
+            { id: 2, to: "user", options: [] },
+          ] as never,
+        }),
+    });
     const screen = await menuScreen(api);
     expect(
       screen.rows.map((row) =>
@@ -222,7 +311,10 @@ describe("the menu", () => {
       "",
       "[Close]",
     ]);
-    expect(await press(screen, "Answer questions (2 open)")).toEqual({ exec: ["answer"] });
+    expect(await press(screen, "Answer questions (2 open)")).toHaveProperty(
+      "to.title",
+      "Questions",
+    );
   });
 
   test("a session can be shown or hidden, messaged and stopped; main only focused and messaged", async () => {

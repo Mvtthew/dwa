@@ -27,6 +27,7 @@ import {
   feedScreen,
   menuScreen,
   messagesScreen,
+  questionsScreen,
   type WizardApi,
   workflowsScreen,
 } from "./wizards.ts";
@@ -261,21 +262,23 @@ export async function runWizard(
                   ? await leaderScreen(api)
                   : kind === "limits"
                     ? await limitsScreen(api)
-                    : kind === "fixes"
-                      ? subject === REPORT_SUBJECT
-                        ? await reportScreen(api)
-                        : subject
-                          ? await fixScreen(api, Number(subject))
-                          : await fixesScreen(api)
-                      : kind === "tools"
-                        ? subject
-                          ? await toolsScreen(api, subject)
-                          : await toolsPickScreen(api)
-                        : kind === "roles"
+                    : kind === "questions"
+                      ? await questionsScreen(api)
+                      : kind === "fixes"
+                        ? subject === REPORT_SUBJECT
+                          ? await reportScreen(api)
+                          : subject
+                            ? await fixScreen(api, Number(subject))
+                            : await fixesScreen(api)
+                        : kind === "tools"
                           ? subject
-                            ? roleScreen(api, store(), parseRef(subject))
-                            : rolesScreen(api, store())
-                          : await workflowsScreen(api, design);
+                            ? await toolsScreen(api, subject)
+                            : await toolsPickScreen(api)
+                          : kind === "roles"
+                            ? subject
+                              ? roleScreen(api, store(), parseRef(subject))
+                              : rolesScreen(api, store())
+                            : await workflowsScreen(api, design);
     }
   } catch (error) {
     console.error((error as Error).message);

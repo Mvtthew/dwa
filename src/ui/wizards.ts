@@ -7,6 +7,7 @@ import type {
   AgentInfo,
   FeedDetail,
   FeedKind,
+  QuestionInfo,
   WorkflowRunInfo,
   WorkspaceState,
 } from "../shared/protocol.ts";
@@ -70,6 +71,79 @@ export async function messagesScreen(api: WizardApi, now = Date.now()): Promise<
       close,
     ],
   };
+}
+
+/** The open questions in the order they are shown: those for the user first, then by age. */
+function questionQueue(questions: QuestionInfo[]): QuestionInfo[] {
+  return [...questions].sort(
+    (a, b) => Number(b.to === "user") - Number(a.to === "user") || a.id - b.id,
+  );
+}
+
+/**
+ * One open question at a time, with its suggested answers and a field for another one. Nothing
+ * here has to be answered: "Later" and esc close the popup and every question stays open, to be
+ * shown again the next time it is opened. `past` is the question to move on from.
+ */
+export async function questionsScreen(
+  api: WizardApi,
+  past?: number,
+  now = Date.now(),
+): Promise<Screen> {
+  const state = await api.call<WorkspaceState>("GET", "/state");
+  const queue = questionQueue(state.questions);
+  const at = past === undefined ? 0 : queue.findIndex((question) => question.id === past) + 1;
+  const question = queue[at % Math.max(queue.length, 1)];
+  if (!question) {
+    return { title: "Questions", rows: [{ kind: "note", text: "No open questions." }, close] };
+  }
+  const answer = async (text: string) => {
+    await api.call("POST", "/questions/answer", { id: question.id, answer: text });
+    const next = await questionsScreen(api, question.id);
+    // The last one answered: nothing is left to show.
+    return next.rows.some((row) => row.kind === "input")
+      ? { home: next }
+      : { close: true as const };
+  };
+  const to = question.to === "user" ? "you" : question.to;
+  const place = queue.length > 1 ? `  (${(at % queue.length) + 1} of ${queue.length})` : "";
+  const rows: Row[] = [
+    {
+      kind: "heading",
+      text: `#${question.id}  ${question.from} asks ${to}  ${ago(question.createdAt, now)}${place}`,
+    },
+    { kind: "note", text: question.question },
+    { kind: "note", text: "" },
+    ...question.options.map(
+      (option): Row => ({ kind: "button", label: option, run: () => answer(option) }),
+    ),
+    { kind: "input", key: "answer", label: "Your answer" },
+    {
+      kind: "button",
+      label: "Send",
+      tone: "good",
+      run: (values) => {
+        const text = values.answer?.trim() ?? "";
+        if (text === "") throw new Error("Type an answer first, or choose Later.");
+        return answer(text);
+      },
+    },
+  ];
+  if (queue.length > 1) {
+    rows.push({
+      kind: "button",
+      label: "Next question",
+      hint: "this one stays open",
+      run: async () => ({ home: await questionsScreen(api, question.id) }),
+    });
+  }
+  rows.push({
+    kind: "button",
+    label: "Later",
+    hint: "nothing is answered; ? in the top bar shows the questions again",
+    run: () => ({ close: true }),
+  });
+  return { title: "Questions", rows };
 }
 
 const FEED_TITLES: Record<FeedKind, string> = {
@@ -396,7 +470,7 @@ export async function menuScreen(
       kind: "button",
       label: `Answer questions (${state.questions.length} open)`,
       tone: "attention",
-      run: () => ({ exec: ["answer"] }),
+      run: async () => ({ to: await questionsScreen(api) }),
     });
   }
   if ((state.fixes ?? 0) > 0) {
