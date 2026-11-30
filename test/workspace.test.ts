@@ -486,6 +486,8 @@ describe("agents", () => {
   test("a part is shown with the agents that work for it, as far as there is room", async () => {
     tmux.size = { width: 420, height: 70 };
     roles = { lead: "lead = true" };
+    // Nothing is shown by itself here: this is about what the user's own opening brings in.
+    config.layout.auto_open = false;
     await workspace.up();
     await workspace.spawn({ name: "other" });
     const api = await workspace.spawn({ name: "api", role: "lead", task: "x", from: "id-1" });

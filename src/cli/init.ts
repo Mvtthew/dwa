@@ -114,6 +114,7 @@ effort = "medium"
 # agent_height = 40     # percent of the centre column, for the agent shown under main
 # main_min_width = 90   # agents are shown right of main, two to a column, once main keeps
 # agent_min_width = 70  # this many columns beside a column of that width
+# auto_open = false     # do not show an agent by itself when another session starts it
 `;
 
 export interface InitResult {

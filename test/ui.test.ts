@@ -335,6 +335,11 @@ describe("workflows in the status pane", () => {
       tone: "bad",
       cost: null,
       steps: [],
+      expanded: false,
+    });
+    expect(workflowLine({ ...run, state: "failed" }, true)).toMatchObject({
+      expanded: true,
+      steps: [{ name: "explore" }, { name: "build" }, { name: "review" }],
     });
   });
 
@@ -1060,7 +1065,7 @@ describe("the history and the tools of a session", () => {
     harness.renderer.destroy();
   });
 
-  test("the status pane lists the ended runs with their cost, the last one with its steps", async () => {
+  test("the status pane lists the ended runs with their cost, each a line that opens into its steps", async () => {
     const step = {
       attempt: 1,
       dependsOn: [],
@@ -1096,24 +1101,63 @@ describe("the history and the tools of a session", () => {
       [5, "$0.50", 1],
     ]);
     expect(model.history.map((line) => [line.id, line.cost, line.steps.length])).toEqual([
-      [4, "$2.25", 1],
+      [4, "$2.25", 0],
       [3, "$2.25", 0],
+    ]);
+    expect(statusModel(state, NOW, new Set([3])).history.map((line) => line.steps.length)).toEqual([
+      0, 1,
     ]);
 
     const harness = await createTestRenderer({ width: 30, height: 50 });
     let cleared = 0;
+    const opened: (string | undefined)[] = [];
     const view = createStatusView(harness.renderer, {
       ...noActions,
+      run: (_action, subject) => opened.push(subject),
       clearHistory: () => cleared++,
     });
     view.update(state, NOW);
-    await harness.renderOnce();
-    const lines = harness.captureCharFrame().split("\n");
+    const frame = async () => {
+      await harness.renderOnce();
+      return harness.captureCharFrame().split("\n");
+    };
+    let lines = await frame();
     expect(lines.some((line) => /#5 feature\s+\$0\.50 running/.test(line))).toBe(true);
     expect(lines.some((line) => /● build\s+\$0\.50/.test(line))).toBe(true);
-    expect(lines.some((line) => /#4 feature\s+\$2\.25 done/.test(line))).toBe(true);
-    expect(lines.some((line) => /✓ build\s+\$2\.25/.test(line))).toBe(true);
-    expect(lines.some((line) => /#3 feature\s+\$2\.25 failed/.test(line))).toBe(true);
+    expect(lines.some((line) => /▸ #4 feature\s+\$2\.25 done/.test(line))).toBe(true);
+    expect(lines.some((line) => /✓ build/.test(line))).toBe(false);
+    expect(lines.some((line) => /▸ #3 feature\s+\$2\.25 failed/.test(line))).toBe(true);
+
+    // A click on an ended run shows its steps and opens nothing; a step opens the run.
+    await harness.mockMouse.click(
+      4,
+      lines.findIndex((line) => line.includes("#4 feature")),
+    );
+    lines = await frame();
+    expect(lines.some((line) => /▾ #4 feature/.test(line))).toBe(true);
+    expect(lines.some((line) => /▸ #3 feature/.test(line))).toBe(true);
+    const stepLine = lines.findIndex((line) => /✓ build\s+\$2\.25/.test(line));
+    expect(stepLine).toBeGreaterThan(-1);
+    expect(opened).toEqual([]);
+    await harness.mockMouse.click(4, stepLine);
+    expect(opened).toEqual(["run:4"]);
+    // It stays open when the state comes again, and closes at the next click.
+    view.update(structuredClone(state), NOW + 1000);
+    lines = await frame();
+    expect(lines.some((line) => /▾ #4 feature/.test(line))).toBe(true);
+    await harness.mockMouse.click(
+      4,
+      lines.findIndex((line) => line.includes("#4 feature")),
+    );
+    lines = await frame();
+    expect(lines.some((line) => /▸ #4 feature/.test(line))).toBe(true);
+    expect(lines.some((line) => /✓ build/.test(line))).toBe(false);
+    // A run in progress opens at a click on its name, as before.
+    await harness.mockMouse.click(
+      4,
+      lines.findIndex((line) => line.includes("#5 feature")),
+    );
+    expect(opened).toEqual(["run:4", "run:5"]);
     const title = lines.findIndex((line) => line.includes("HISTORY 2"));
     // Only the word at the right clears.
     await harness.mockMouse.click(3, title);

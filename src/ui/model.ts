@@ -693,6 +693,8 @@ export interface WorkflowLine {
    * `expanded`; any other finished run is its heading only.
    */
   steps: { name: string; style: ActivityStyle; cost: string | null }[];
+  /** Of a run that has ended only: whether its steps are shown. Such a run opens and closes. */
+  expanded?: boolean;
 }
 
 export function workflowLine(run: WorkflowRunInfo, expanded = false): WorkflowLine {
@@ -712,6 +714,7 @@ export function workflowLine(run: WorkflowRunInfo, expanded = false): WorkflowLi
             cost: spent(step.costUsd),
           }))
         : [],
+    ...(run.state === "running" ? {} : { expanded }),
   };
 }
 
@@ -786,7 +789,12 @@ export function costLine(
   return { text: `${total} > ${dollars(top)}`, passed: true, percent: 100 };
 }
 
-export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
+/** `expanded` holds the ids of the ended runs whose steps are shown; the others are a line each. */
+export function statusModel(
+  state: WorkspaceState,
+  nowMs: number,
+  expanded: ReadonlySet<number> = new Set(),
+): StatusModel {
   const everyone = [...(state.main ? [state.main] : []), ...state.agents];
   const subject =
     state.agents.find((agent) => agent.id === state.focused) ??
@@ -841,7 +849,7 @@ export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
       .map((run) => workflowLine(run)),
     history: state.workflows
       .filter((run) => run.state !== "running")
-      .map((run, index) => workflowLine(run, index === 0)),
+      .map((run) => workflowLine(run, expanded.has(run.id))),
   };
 }
 

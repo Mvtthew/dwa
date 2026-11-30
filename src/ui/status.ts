@@ -26,6 +26,9 @@ export interface StatusView {
 
 /** What is clicked at the right of the history's title. */
 const CLEAR = "clear";
+/** Before the name of a run that has ended: its steps are hidden, or shown. */
+const CLOSED = "▸ ";
+const OPENED = "▾ ";
 
 /** Two rows: the label, its note and the value at the right, and a thin bar under them. */
 function meter(entry: Meter, width: number): Part[][] {
@@ -60,8 +63,19 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
     overflow: "hidden",
   });
   const text = createText(renderer, "status-text", undefined, false);
-  /** What a click on a line of the text opens, by line number: a workflow run. */
-  const targets = new Map<number, { action: StatusAction; subject?: string }>();
+  /**
+   * What a click on a line of the text does, by line number: it opens a workflow run, or shows
+   * and hides the steps of one that has ended.
+   */
+  const targets = new Map<
+    number,
+    { action: StatusAction; subject?: string } | { toggle: number }
+  >();
+  /** The ended runs whose steps are shown. None at first; kept as long as the pane lives. */
+  const expanded = new Set<number>();
+  /** What was drawn last, to draw it again when a run is opened or closed. */
+  let last: { state: WorkspaceState; nowMs: number } | null = null;
+  let draw: (state: WorkspaceState, nowMs: number) => void = () => undefined;
   /** The line that is the title of the history of runs; a click on its "clear" clears it. */
   let historyTitle = -1;
   text.onMouseDown = (event) => {
@@ -73,7 +87,13 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
       return;
     }
     const target = targets.get(row);
-    if (target) options.run(target.action, target.subject);
+    if (!target) return;
+    if ("toggle" in target) {
+      if (!expanded.delete(target.toggle)) expanded.add(target.toggle);
+      if (last) draw(last.state, last.nowMs);
+      return;
+    }
+    options.run(target.action, target.subject);
   };
   body.add(text);
   root.add(body);
@@ -101,115 +121,128 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
   root.add(bottom);
   renderer.root.add(root);
 
-  return {
-    update(state, nowMs) {
-      const model = statusModel(state, nowMs);
-      const width = Math.max(10, renderer.width - 2);
-      const lines: Part[][] = [];
-      targets.clear();
-      historyTitle = -1;
-      /** Adds a line that opens something when clicked. */
-      const link = (line: Part[], action: StatusAction, subject?: string) => {
-        targets.set(lines.length, { action, subject });
-        lines.push(line);
-      };
-
-      const { subject, subjectStyle } = model;
-      lines.push([bold((subject?.name ?? "main").toUpperCase())]);
-      if (subject && subjectStyle) {
-        // The status alone: what the session is doing or last said is in its own pane.
-        lines.push([tone(subjectStyle.tone, `${subjectStyle.glyph} ${subjectStyle.label}`)]);
-        if (model.total === null) {
-          lines.push([dim([model.model ?? "model N/A", model.cost ?? "cost N/A"].join(" · "))]);
-        } else {
-          // The session's own spend beside that of the whole workspace since main began.
-          lines.push([dim(model.model ?? "model N/A")]);
-          lines.push([dim(`${model.cost ?? "$?"} own · ${model.total} all agents`)]);
-        }
-        lines.push([dim(`profile ${subject.profile}`)]);
-      } else {
-        lines.push([dim("not running")]);
+  draw = (state, nowMs) => {
+    last = { state, nowMs };
+    // A run that left the history is forgotten.
+    for (const id of expanded) {
+      if (!state.workflows.some((run) => run.id === id && run.state !== "running")) {
+        expanded.delete(id);
       }
-      lines.push([], ...meter(model.context, width));
-      if (model.spend) lines.push(...meter(model.spend, width));
+    }
+    const model = statusModel(state, nowMs, expanded);
+    const width = Math.max(10, renderer.width - 2);
+    const lines: Part[][] = [];
+    targets.clear();
+    historyTitle = -1;
+    /** Adds a line that opens something when clicked. */
+    const link = (line: Part[], action: StatusAction, subject?: string) => {
+      targets.set(lines.length, { action, subject });
+      lines.push(line);
+    };
 
-      lines.push([], [bold("USAGE")]);
-      for (const limit of model.limits) lines.push(...meter(limit, width));
+    const { subject, subjectStyle } = model;
+    lines.push([bold((subject?.name ?? "main").toUpperCase())]);
+    if (subject && subjectStyle) {
+      // The status alone: what the session is doing or last said is in its own pane.
+      lines.push([tone(subjectStyle.tone, `${subjectStyle.glyph} ${subjectStyle.label}`)]);
+      if (model.total === null) {
+        lines.push([dim([model.model ?? "model N/A", model.cost ?? "cost N/A"].join(" · "))]);
+      } else {
+        // The session's own spend beside that of the whole workspace since main began.
+        lines.push([dim(model.model ?? "model N/A")]);
+        lines.push([dim(`${model.cost ?? "$?"} own · ${model.total} all agents`)]);
+      }
+      lines.push([dim(`profile ${subject.profile}`)]);
+    } else {
+      lines.push([dim("not running")]);
+    }
+    lines.push([], ...meter(model.context, width));
+    if (model.spend) lines.push(...meter(model.spend, width));
 
-      /** A run: its name, what it cost and its state, then its steps with what each cost. */
-      const drawRun = (run: (typeof model.workflows)[number]) => {
-        const opens = `run:${run.id}`;
-        const right = [run.cost, run.state].filter((item) => item !== null).join(" ");
-        const name = fit(run.heading, Math.max(0, width - right.length - 1));
+    lines.push([], [bold("USAGE")]);
+    for (const limit of model.limits) lines.push(...meter(limit, width));
+
+    /** A run: its name, what it cost and its state, then its steps with what each cost. */
+    const drawRun = (run: (typeof model.workflows)[number]) => {
+      const opens = `run:${run.id}`;
+      const right = [run.cost, run.state].filter((item) => item !== null).join(" ");
+      // A run that has ended opens and closes at a click; its steps open it in the designer.
+      const mark = run.expanded === undefined ? "" : run.expanded ? OPENED : CLOSED;
+      const name = fit(run.heading, Math.max(0, width - mark.length - right.length - 1));
+      const heading = [
+        ...(mark ? [dim(mark)] : []),
+        name,
+        " ".repeat(Math.max(1, width - mark.length - name.length - right.length)),
+        ...(run.cost ? [dim(`${run.cost} `)] : []),
+        tone(run.tone, run.state),
+      ];
+      if (run.expanded === undefined) link(heading, "design", opens);
+      else {
+        targets.set(lines.length, { toggle: run.id });
+        lines.push(heading);
+      }
+      for (const step of run.steps) {
+        const note = step.style.label === "needs you" ? " needs you" : "";
+        const cost = step.cost ?? "";
+        const label = fit(step.name, Math.max(0, width - 4 - note.length - cost.length - 1));
         link(
           [
-            name,
-            " ".repeat(Math.max(1, width - name.length - right.length)),
-            ...(run.cost ? [dim(`${run.cost} `)] : []),
-            tone(run.tone, run.state),
+            tone(step.style.tone, `  ${step.style.glyph} `),
+            label,
+            ...(note ? [tone("attention", note)] : []),
+            ...(cost
+              ? [
+                  dim(
+                    " ".repeat(Math.max(1, width - 4 - label.length - note.length - cost.length)) +
+                      cost,
+                  ),
+                ]
+              : []),
           ],
           "design",
           opens,
         );
-        for (const step of run.steps) {
-          const note = step.style.label === "needs you" ? " needs you" : "";
-          const cost = step.cost ?? "";
-          const label = fit(step.name, Math.max(0, width - 4 - note.length - cost.length - 1));
-          link(
-            [
-              tone(step.style.tone, `  ${step.style.glyph} `),
-              label,
-              ...(note ? [tone("attention", note)] : []),
-              ...(cost
-                ? [
-                    dim(
-                      " ".repeat(
-                        Math.max(1, width - 4 - label.length - note.length - cost.length),
-                      ) + cost,
-                    ),
-                  ]
-                : []),
-            ],
-            "design",
-            opens,
-          );
-        }
-      };
-
-      if (model.workflows.length > 0) {
-        lines.push([], [bold("WORKFLOWS")]);
-        for (const run of model.workflows) drawRun(run);
       }
+    };
 
-      if (model.history.length > 0) {
-        const title = `HISTORY ${model.history.length}`;
-        lines.push([]);
-        historyTitle = lines.length;
-        lines.push([
-          bold(title),
-          " ".repeat(Math.max(1, width - title.length - CLEAR.length)),
-          dim(CLEAR),
-        ]);
-        for (const run of model.history) drawRun(run);
+    if (model.workflows.length > 0) {
+      lines.push([], [bold("WORKFLOWS")]);
+      for (const run of model.workflows) drawRun(run);
+    }
+
+    if (model.history.length > 0) {
+      const title = `HISTORY ${model.history.length}`;
+      lines.push([]);
+      historyTitle = lines.length;
+      lines.push([
+        bold(title),
+        " ".repeat(Math.max(1, width - title.length - CLEAR.length)),
+        dim(CLEAR),
+      ]);
+      for (const run of model.history) drawRun(run);
+    }
+
+    if (model.waiting.length > 0) {
+      lines.push([], [tone("attention", bold("NEEDS YOU"))]);
+      for (const entry of model.waiting) {
+        lines.push([tone("attention", "◆ "), entry.name]);
+        if (entry.detail) lines.push([dim(`  ${entry.detail}`)]);
       }
+    }
 
-      if (model.waiting.length > 0) {
-        lines.push([], [tone("attention", bold("NEEDS YOU"))]);
-        for (const entry of model.waiting) {
-          lines.push([tone("attention", "◆ "), entry.name]);
-          if (entry.detail) lines.push([dim(`  ${entry.detail}`)]);
-        }
-      }
+    text.content = styled(lines);
+    // What needs the user must not be pushed out of sight by the logo.
+    const drawn =
+      lines.length + bare + APP_LOGO.length <= renderer.height &&
+      APP_LOGO.every((row) => row.length <= width);
+    logo.visible = drawn;
+    bottom.height = bare + (drawn ? APP_LOGO.length : 0);
+  };
 
-      text.content = styled(lines);
-      // What needs the user must not be pushed out of sight by the logo.
-      const drawn =
-        lines.length + bare + APP_LOGO.length <= renderer.height &&
-        APP_LOGO.every((row) => row.length <= width);
-      logo.visible = drawn;
-      bottom.height = bare + (drawn ? APP_LOGO.length : 0);
-    },
+  return {
+    update: (state, nowMs) => draw(state, nowMs),
     showMessage(message) {
+      last = null;
       targets.clear();
       text.content = styled([[bold("STATUS")], [], [dim(message)]]);
     },

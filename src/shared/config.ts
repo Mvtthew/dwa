@@ -153,6 +153,8 @@ const LayoutSchema = z.strictObject({
   agent_min_width: z.number().int().min(40).max(200).optional(),
   /** How far the side columns grow in a wide window, in percent of their width. 100: not at all. */
   side_scale_max: z.number().int().min(100).max(200).optional(),
+  /** Whether an agent another session started is shown by itself. On unless this says false. */
+  auto_open: z.boolean().optional(),
 });
 
 const ConfigSchema = z.strictObject({

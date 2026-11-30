@@ -38,6 +38,7 @@ import type { CostRow } from "../shared/cost.ts";
 import { afterCall, type NudgeState, newTurn, nudgeText } from "../shared/nudge.ts";
 import { expandPath, projectConfigPath, userConfigPath } from "../shared/paths.ts";
 import type {
+  AgentActivity,
   AgentInfo,
   AgentKind,
   Applied,
@@ -203,6 +204,8 @@ const META_INBOX_CLEARED = "inbox_cleared";
 /** When the user last cleared the history of ended agents, and that of ended workflow runs. */
 const META_HISTORY_CLEARED = "history_cleared";
 const META_RUNS_CLEARED = "runs_cleared";
+/** The agents whose pane the user hid, as a JSON array of ids: none of them is shown unasked. */
+const META_USER_HIDDEN = "user_hidden";
 /** The ended agents and the ended workflow runs a state carries at most. */
 const HISTORY_AGENTS = 30;
 const HISTORY_RUNS = 10;
@@ -431,6 +434,11 @@ export class Workspace {
   private mainExited = false;
   /** The shown agent that last had the focus. */
   private lastFocused: string | null = null;
+  /**
+   * Agents that are to be shown by themselves and have found no place yet, the one that has
+   * waited longest first: the window was full of panes that work or have the focus, or zoomed.
+   */
+  private waiting: string[] = [];
 
   constructor(private readonly deps: WorkspaceDeps) {
     this.env = deps.env ?? process.env;
@@ -495,6 +503,8 @@ export class Workspace {
     this.nudges.delete(agentId);
     this.leading.delete(agentId);
     this.awaitingTask.delete(agentId);
+    this.unwait(agentId);
+    this.setHidden(agentId, false);
     this.messaging.agentStopped(agentId);
     this.emit({ type: "stopped", agentId });
   }
@@ -523,6 +533,8 @@ export class Workspace {
       }
       if (!this.layoutStale || !state.up) return state;
       await this.relayout();
+      // The room of a pane that went away is for an agent that waits for one.
+      await this.fillNow();
       return this.snapshot();
     });
   }
@@ -544,6 +556,8 @@ export class Workspace {
       this.deps.store.setMeta(META_SHELL_PANE, null);
       this.deps.store.setMeta(META_FEED_PANE, null);
       this.deps.store.setMeta(META_OPEN_ORDER, null);
+      this.deps.store.setMeta(META_USER_HIDDEN, null);
+      this.waiting = [];
       this.layoutOwed = false;
       this.layoutStale = false;
       this.lastFocused = null;
@@ -769,11 +783,13 @@ export class Workspace {
           keep,
         },
       });
+      // An agent another session started is shown at once, with the focus left where it is.
+      const open = await this.autoShowNow(row.id);
       return {
         ...row,
         telemetry: null,
         waitingOn: null,
-        open: false,
+        open,
         capabilities: this.capabilitiesOf(row.id),
         ...(this.usedBy(row.id).size > 0 ? { toolsUsed: [...this.usedBy(row.id)] } : {}),
       };
@@ -884,8 +900,10 @@ export class Workspace {
       const agent = this.find(state, target);
       if (agent.open) {
         await this.hideAgent(agent);
+        this.setHidden(agent.id, true);
         await this.relayout();
         await this.focus(state.main.paneId);
+        await this.fillNow();
         return { ...agent, open: false };
       }
       await this.showAgent(state, agent);
@@ -902,8 +920,9 @@ export class Workspace {
     return this.serial(async () => {
       const state = await this.requireUp();
       const lead = this.find(state, target);
+      this.setHidden(lead.id, false);
       if (!lead.open) {
-        await this.joinAgent(state, lead, true);
+        await this.joinAgent(state, lead, "any");
         this.openedLast(lead.id);
         await this.relayout();
       }
@@ -911,7 +930,8 @@ export class Workspace {
         (agent) => agent.startedById === lead.id && agent.activity === "working" && !agent.open,
       );
       for (const worker of workers) {
-        if (!(await this.joinAgent(state, worker, false))) break;
+        if (!(await this.joinAgent(state, worker, "never"))) break;
+        this.setHidden(worker.id, false);
         this.openedLast(worker.id);
         // Each one gets its place before the next joins: a pane is split to let one in.
         await this.relayout();
@@ -940,11 +960,13 @@ export class Workspace {
       const agent = target ? this.find(state, target) : (focused ?? (shellFocused ? null : newest));
       if (agent?.open) {
         await this.hideAgent(agent);
+        this.setHidden(agent.id, true);
       } else if (!target && shown.shell) {
         await returnToPool(this.deps.run, { agent: shown.shell, name: SHELL_NAME });
       }
       await this.relayout();
       await this.focus(state.main.paneId);
+      await this.fillNow();
     });
   }
 
@@ -1024,7 +1046,10 @@ export class Workspace {
     this.layoutTimer(() => {
       if (turn !== this.resizes) return;
       void this.serial(async () => {
-        if (await hasSession(run)) await this.relayout();
+        if (!(await hasSession(run))) return;
+        await this.relayout();
+        // A window that grew may have room for an agent that waits for a pane.
+        await this.fillNow();
       }).catch(() => undefined);
     }, RESIZE_SETTLE_MS);
   }
@@ -1081,7 +1106,7 @@ export class Workspace {
       const state = await this.requireUp();
       await focusPane(this.deps.run, state.main.paneId);
       await this.deps.run(["resize-pane", "-Z", "-t", state.main.paneId]);
-      if (this.layoutOwed) await this.relayout();
+      if (this.layoutOwed) await this.settle();
     });
   }
 
@@ -1091,7 +1116,7 @@ export class Workspace {
       await this.requireUp();
       await toggleZoom(this.deps.run);
       // A layout that was due during the zoom is applied now that it has ended.
-      if (this.layoutOwed) await this.relayout();
+      if (this.layoutOwed) await this.settle();
     });
   }
 
@@ -1183,6 +1208,7 @@ export class Workspace {
     if (extra > 0) {
       for (const agent of this.oldestFirst(shown.agents).slice(0, extra)) {
         await returnToPool(run, { agent: agent.paneId, name: agent.name });
+        this.displaced(agent.id);
       }
       shown = await this.shown();
       plan = planFor(shown);
@@ -1218,12 +1244,20 @@ export class Workspace {
   /** Moves the focus to a pane. That ends a zoom, so a layout that waited for it is applied. */
   private async focus(pane: string): Promise<void> {
     await focusPane(this.deps.run, pane);
-    if (this.layoutOwed) await this.relayout();
+    if (this.layoutOwed) await this.settle();
+  }
+
+  /** Applies a layout that waited for a zoom to end, then shows the agents that waited with it. */
+  private async settle(): Promise<void> {
+    await this.relayout();
+    await this.fillNow();
   }
 
   /** Shows an agent that is in the pool, counts it as the one opened last, and focuses it. */
   private async showAgent(state: { main: AgentInfo }, agent: AgentInfo): Promise<void> {
-    if (!agent.open) await this.joinAgent(state, agent, true);
+    this.setHidden(agent.id, false);
+    this.unwait(agent.id);
+    if (!agent.open) await this.joinAgent(state, agent, "any");
     this.openedLast(agent.id);
     if (!agent.open) await this.relayout();
     await this.focus(agent.paneId);
@@ -1231,13 +1265,15 @@ export class Workspace {
 
   /**
    * Brings an agent's pane from the pool into the window, after the agents shown there. With
-   * no room left it takes the place of the agent opened longest ago when it may (`displace`);
-   * otherwise it stays where it is, and the answer is false. The layout is the caller's to apply.
+   * no room left it takes the place of another agent, as far as `displace` lets it: of one that
+   * is idle and has no focus ("idle"), failing that of the one opened longest ago ("any"), or
+   * of none ("never"). The answer is false when it stays where it is. The layout is the
+   * caller's to apply.
    */
   private async joinAgent(
-    state: { main: AgentInfo },
-    agent: AgentInfo,
-    displace: boolean,
+    state: { main: { paneId: string } },
+    agent: { paneId: string },
+    displace: "never" | "idle" | "any",
   ): Promise<boolean> {
     const { run } = this.deps;
     const shown = await this.shown();
@@ -1253,15 +1289,134 @@ export class Workspace {
       : null;
     const oldest = this.oldestFirst(shown.agents)[0];
     if (oldest && shown.agents.length >= (plan?.capacity ?? 1)) {
-      if (!displace) return false;
-      // No room: this one takes the place of the agent opened longest ago.
-      await showPane(run, { pane: agent.paneId, after: oldest.paneId });
-      await returnToPool(run, { agent: oldest.paneId, name: oldest.name });
+      if (displace === "never") return false;
+      const leaves = this.replaceable(shown) ?? (displace === "any" ? oldest : undefined);
+      if (!leaves) return false;
+      // No room: this one takes the other's place.
+      await showPane(run, { pane: agent.paneId, after: leaves.paneId });
+      await returnToPool(run, { agent: leaves.paneId, name: leaves.name });
+      this.displaced(leaves.id);
     } else {
       const after = shown.agents.at(-1)?.paneId ?? state.main.paneId;
       await showPane(run, { pane: agent.paneId, after });
     }
     return true;
+  }
+
+  /**
+   * The shown agent another one may take the place of without being asked for: the one opened
+   * longest ago among those that are idle and do not have the focus.
+   */
+  private replaceable(shown: Shown): Shown["agents"][number] | undefined {
+    const { store } = this.deps;
+    return this.oldestFirst(shown.agents).find(
+      (agent) => agent.paneId !== shown.active && store.getRunning(agent.id)?.activity === "idle",
+    );
+  }
+
+  private userHidden(): string[] {
+    return parseJson<string[]>(this.deps.store.getMeta(META_USER_HIDDEN)) ?? [];
+  }
+
+  /** Records that the user hid an agent's pane, or showed it again. */
+  private setHidden(agentId: string, hidden: boolean): void {
+    const before = this.userHidden();
+    if (before.includes(agentId) === hidden) return;
+    const after = hidden ? [...before, agentId] : before.filter((id) => id !== agentId);
+    this.deps.store.setMeta(META_USER_HIDDEN, after.length > 0 ? JSON.stringify(after) : null);
+    if (hidden) this.unwait(agentId);
+  }
+
+  private unwait(agentId: string): void {
+    this.waiting = this.waiting.filter((id) => id !== agentId);
+  }
+
+  /**
+   * Whether an agent is one dwa shows by itself: another session started it (not as a step of
+   * a workflow run), it is at work or starting, and the user has not hidden its pane.
+   */
+  private showsItself(agentId: string): boolean {
+    const { store } = this.deps;
+    const row = store.getRunning(agentId);
+    if (row?.kind !== "agent" || !isBusy(row)) return false;
+    if (!store.handover(agentId)?.spawnedBy || this.isStep(agentId)) return false;
+    return !this.userHidden().includes(agentId);
+  }
+
+  /** An agent lost its pane to another one or to a smaller window: it waits when it is at work. */
+  private displaced(agentId: string): void {
+    if (this.showsItself(agentId) && !this.waiting.includes(agentId)) this.waiting.push(agentId);
+  }
+
+  /**
+   * Shows an agent without being asked to, when it is one that is (`showsItself`) and
+   * `[layout] auto_open` is not off. The focus stays where it is. With the window full it takes
+   * the place of an agent that is idle and has no focus; with none such, or while a pane is
+   * zoomed (a pane that joins ends the zoom), it waits. Runs inside the tmux queue; the answer
+   * is whether it is shown now. A failure is reported and leaves it in the pool.
+   */
+  private async autoShowNow(agentId: string): Promise<boolean> {
+    const { store, run } = this.deps;
+    try {
+      const row = store.getRunning(agentId);
+      const main = store.running().find((other) => other.kind === "main");
+      if (!row || !main || !this.showsItself(agentId)) {
+        this.unwait(agentId);
+        return false;
+      }
+      if ((await this.deps.loadConfig()).layout.auto_open === false) {
+        this.unwait(agentId);
+        return false;
+      }
+      if ((await this.shown()).agents.some((agent) => agent.id === agentId)) {
+        this.unwait(agentId);
+        return true;
+      }
+      const wait = () => {
+        if (!this.waiting.includes(agentId)) this.waiting.push(agentId);
+        return false;
+      };
+      if ((await windowInfo(run)).zoomed) {
+        this.layoutOwed = true;
+        return wait();
+      }
+      if (!(await this.joinAgent({ main }, row, "idle"))) return wait();
+      this.unwait(agentId);
+      this.openedLast(agentId);
+      await this.relayout();
+      return true;
+    } catch (error) {
+      console.error(`Could not show the agent: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Shows the agents that wait for a pane, the one that has waited longest first. */
+  private async fillNow(): Promise<void> {
+    for (const agentId of [...this.waiting]) {
+      const shown = await this.autoShowNow(agentId);
+      // Still waiting: there is no place, so none for the ones after it either.
+      if (!shown && this.waiting.includes(agentId)) break;
+    }
+  }
+
+  /**
+   * An agent's activity changed. One that works again counts as opened just now, and is shown
+   * when it is not; one that came to rest may give its pane to an agent that waits. Only
+   * queued here, never awaited: a hook's answer does not wait for tmux.
+   */
+  private activityMoved(row: AgentRow, to: AgentActivity): void {
+    if (row.kind !== "agent") return;
+    const failed = (error: unknown) => console.error(error);
+    if (to === "working" && !isBusy(row)) {
+      void this.serial(async () => {
+        if (!(await this.shown()).agents.some((agent) => agent.id === row.id)) {
+          await this.autoShowNow(row.id);
+        } else this.openedLast(row.id);
+      }).catch(failed);
+    } else if (!isBusy({ activity: to }) && this.waiting.length > 0) {
+      void this.serial(() => this.fillNow()).catch(failed);
+    }
   }
 
   /** Counts an agent as the one opened last. */
@@ -1287,8 +1442,8 @@ export class Workspace {
       const agent = this.find(state, target);
       await killPane(this.deps.run, agent.paneId);
       this.markStopped(agent.id);
-      // The others take the room of one that was shown.
-      if (agent.open) await this.relayout();
+      // The others take the room of one that was shown, and so does an agent that waits for it.
+      if (agent.open) await this.settle();
       return { ...agent, state: "stopped", open: false };
     });
   }
@@ -1573,6 +1728,7 @@ export class Workspace {
       if (change.activity !== row.activity || change.activity === "needs_user") {
         this.changed("activity");
       }
+      if (change.activity !== row.activity) this.activityMoved(row, change.activity);
     }
     if (request.event === "UserPromptSubmit") store.setHadTurn(row.id, true);
     if (request.event === "SessionStart") {

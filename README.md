@@ -243,6 +243,7 @@ side_scale_max = 140     # how far the side columns grow in a wider terminal, in
 agent_height = 40        # percent of the centre column, for the agent shown under main
 main_min_width = 90      # agents are shown right of main once main keeps this many columns
 agent_min_width = 70     # beside a column of agents this wide
+auto_open = true         # an agent another session starts is shown by itself; false: only when you open it
 ```
 
 `dwa init` never overwrites a file; in a git repository it also adds `.dwa/run/` to `.gitignore`.
