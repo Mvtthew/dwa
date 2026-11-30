@@ -180,6 +180,12 @@ export function startServer(options: ServerOptions) {
       case "POST /inbox/clear":
         workspace.clearInbox();
         return json({ ok: true });
+      case "POST /agents/history/clear":
+        workspace.clearHistory("agents");
+        return json({ ok: true });
+      case "POST /workflows/history/clear":
+        workspace.clearHistory("runs");
+        return json({ ok: true });
       case "GET /tools":
         return json(
           await workspace.toolsInfo(new URL(request.url).searchParams.get("target") ?? ""),

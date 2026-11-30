@@ -13,6 +13,8 @@ export interface StatusOptions {
    * The subject is what a clicked line is about: `run:<id>` for a workflow run.
    */
   run(action: StatusAction, subject?: string): void;
+  /** Takes the workflow runs that have ended out of the history. */
+  clearHistory(): void;
   /** Shown at the very bottom. */
   version: string;
 }
@@ -21,6 +23,9 @@ export interface StatusView {
   update(state: WorkspaceState, nowMs: number): void;
   showMessage(message: string): void;
 }
+
+/** What is clicked at the right of the history's title. */
+const CLEAR = "clear";
 
 /** Two rows: the label, its note and the value at the right, and a thin bar under them. */
 function meter(entry: Meter, width: number): Part[][] {
@@ -57,10 +62,16 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
   const text = createText(renderer, "status-text", undefined, false);
   /** What a click on a line of the text opens, by line number: a workflow run. */
   const targets = new Map<number, { action: StatusAction; subject?: string }>();
+  /** The line that is the title of the history of runs; a click on its "clear" clears it. */
+  let historyTitle = -1;
   text.onMouseDown = (event) => {
     const row = event.y - text.screenY;
     // The body cuts the text off; a line that is not shown cannot be clicked.
     if (row < 0 || row >= body.height) return;
+    if (row === historyTitle) {
+      if (event.x - text.screenX >= text.width - CLEAR.length) options.clearHistory();
+      return;
+    }
     const target = targets.get(row);
     if (target) options.run(target.action, target.subject);
   };
@@ -96,6 +107,7 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
       const width = Math.max(10, renderer.width - 2);
       const lines: Part[][] = [];
       targets.clear();
+      historyTitle = -1;
       /** Adds a line that opens something when clicked. */
       const link = (line: Part[], action: StatusAction, subject?: string) => {
         targets.set(lines.length, { action, subject });
@@ -124,27 +136,61 @@ export function createStatusView(renderer: CliRenderer, options: StatusOptions):
       lines.push([], [bold("USAGE")]);
       for (const limit of model.limits) lines.push(...meter(limit, width));
 
-      if (model.workflows.length > 0) {
-        lines.push([], [bold("WORKFLOWS")]);
-        for (const run of model.workflows) {
-          const opens = `run:${run.id}`;
+      /** A run: its name, what it cost and its state, then its steps with what each cost. */
+      const drawRun = (run: (typeof model.workflows)[number]) => {
+        const opens = `run:${run.id}`;
+        const right = [run.cost, run.state].filter((item) => item !== null).join(" ");
+        const name = fit(run.heading, Math.max(0, width - right.length - 1));
+        link(
+          [
+            name,
+            " ".repeat(Math.max(1, width - name.length - right.length)),
+            ...(run.cost ? [dim(`${run.cost} `)] : []),
+            tone(run.tone, run.state),
+          ],
+          "design",
+          opens,
+        );
+        for (const step of run.steps) {
+          const note = step.style.label === "needs you" ? " needs you" : "";
+          const cost = step.cost ?? "";
+          const label = fit(step.name, Math.max(0, width - 4 - note.length - cost.length - 1));
           link(
-            [fit(run.heading, width - run.state.length - 2), dim("  "), tone(run.tone, run.state)],
+            [
+              tone(step.style.tone, `  ${step.style.glyph} `),
+              label,
+              ...(note ? [tone("attention", note)] : []),
+              ...(cost
+                ? [
+                    dim(
+                      " ".repeat(
+                        Math.max(1, width - 4 - label.length - note.length - cost.length),
+                      ) + cost,
+                    ),
+                  ]
+                : []),
+            ],
             "design",
             opens,
           );
-          for (const step of run.steps) {
-            link(
-              [
-                tone(step.style.tone, `  ${step.style.glyph} `),
-                fit(step.name, width - 4),
-                ...(step.style.label === "needs you" ? [tone("attention", " needs you")] : []),
-              ],
-              "design",
-              opens,
-            );
-          }
         }
+      };
+
+      if (model.workflows.length > 0) {
+        lines.push([], [bold("WORKFLOWS")]);
+        for (const run of model.workflows) drawRun(run);
+      }
+
+      if (model.history.length > 0) {
+        const title = `HISTORY ${model.history.length}`;
+        lines.push([]);
+        historyTitle = lines.length;
+        lines.push([
+          bold(title),
+          " ".repeat(Math.max(1, width - title.length - CLEAR.length)),
+          dim(CLEAR),
+        ]);
+        for (const run of model.history) drawRun(run);
       }
 
       if (model.waiting.length > 0) {

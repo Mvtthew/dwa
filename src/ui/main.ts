@@ -97,6 +97,7 @@ export async function runUi(view: UiView, projectRoot: string): Promise<never> {
           questions: () => post("/popup", { kind: "questions" }),
           run: (runId) => post("/popup", { kind: "design", subject: `run:${runId}` }),
           main: () => post("/focus"),
+          clearHistory: () => post("/agents/history/clear"),
         })
       : view === "topbar"
         ? createTopbarView(renderer, (action, x) => {
@@ -110,6 +111,7 @@ export async function runUi(view: UiView, projectRoot: string): Promise<never> {
         : createStatusView(renderer, {
             version: pkg.version,
             run: (action, subject) => post("/popup", { kind: action, subject }),
+            clearHistory: () => post("/workflows/history/clear"),
           });
 
   while (true) {

@@ -89,6 +89,14 @@ function runInfo(store: Store, run: WorkflowRunRow): WorkflowRunInfo {
   const order = Object.keys(definition.steps);
   const rows = store.workflowSteps(run.id);
   rows.sort((a, b) => order.indexOf(a.stepId) - order.indexOf(b.stepId));
+  // An agent counts once for the run, whatever number of steps and attempts it worked on.
+  const spend = store.runSpend(run.id).filter((row) => row.spentUsd !== null);
+  const sum = (rows_: typeof spend) => rows_.reduce((total, row) => total + (row.spentUsd ?? 0), 0);
+  const once = [...new Map(spend.map((row) => [row.agentId, row])).values()];
+  const stepCost = (stepId: string) => {
+    const own = spend.filter((row) => row.stepId === stepId);
+    return own.length > 0 ? sum(own) : null;
+  };
   const steps: WorkflowStepInfo[] = rows.map((step) => ({
     id: step.stepId,
     state: step.state,
@@ -100,6 +108,7 @@ function runInfo(store: Store, run: WorkflowRunRow): WorkflowRunInfo {
     error: step.error,
     needsAttention:
       step.state === "rejected" || (step.state === "running" && step.reminders > MAX_REMINDERS),
+    costUsd: stepCost(step.stepId),
   }));
   return {
     id: run.id,
@@ -110,13 +119,21 @@ function runInfo(store: Store, run: WorkflowRunRow): WorkflowRunInfo {
     ...(run.startedBy === USER ? {} : { startedById: run.startedBy }),
     createdAt: run.createdAt,
     finishedAt: run.finishedAt,
+    costUsd: once.length > 0 ? sum(once) : null,
     steps,
   };
 }
 
-/** Runs in progress and the latest finished ones, newest first. */
-export function workflowRuns(store: Store): WorkflowRunInfo[] {
-  return store.visibleWorkflowRuns(VISIBLE_FINISHED_RUNS).map((run) => runInfo(store, run));
+/**
+ * Runs in progress and the latest `finished` ended ones, newest first; of the ended ones only
+ * those that ended after `since`.
+ */
+export function workflowRuns(
+  store: Store,
+  finished = VISIBLE_FINISHED_RUNS,
+  since = 0,
+): WorkflowRunInfo[] {
+  return store.visibleWorkflowRuns(finished, since).map((run) => runInfo(store, run));
 }
 
 /**

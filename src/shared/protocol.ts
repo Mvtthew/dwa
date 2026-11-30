@@ -83,6 +83,8 @@ export interface AgentInfo {
   open: boolean;
   /** What the session was started with; null for one started before this was recorded. */
   capabilities: SessionSummary | null;
+  /** Names of the tools the session has called so far; absent when it has called none. */
+  toolsUsed?: string[];
   /** The role files or the config changed since the session was started. */
   outOfDate?: boolean;
   /** The session restarts with new settings when its turn ends. */
@@ -263,6 +265,8 @@ export interface WorkflowStepInfo {
   error: string | null;
   /** True when the agent keeps ending its turn without completing the step, or a review waits for the user's decision. */
   needsAttention: boolean;
+  /** What the agents of the step have spent, every attempt counted; null while none has said. */
+  costUsd?: number | null;
 }
 
 export interface WorkflowRunInfo {
@@ -276,6 +280,8 @@ export interface WorkflowRunInfo {
   startedById?: string;
   createdAt: number;
   finishedAt: number | null;
+  /** What the agents of its steps have spent, each agent once; null while none has said. */
+  costUsd?: number | null;
   /** In the order of the definition. */
   steps: WorkflowStepInfo[];
 }
@@ -301,6 +307,18 @@ export interface WorkflowEdit {
   applied: boolean;
 }
 
+/** An agent that has ended, as the history of the agents pane shows it. */
+export interface HistoryAgent {
+  id: string;
+  name: string;
+  role: string | null;
+  /** The first line of what it reported; null when it ended without a report. */
+  result: string | null;
+  /** What it spent in all, as stored; null when it never said. */
+  costUsd: number | null;
+  endedAt: number;
+}
+
 export interface WorkspaceState {
   projectRoot: string;
   /** The key pressed before a dwa shortcut, in tmux notation (e.g. "C-q"). */
@@ -315,6 +333,11 @@ export interface WorkspaceState {
   agents: AgentInfo[];
   /** The agents that have ended under a session that still leads its part. */
   finished?: FinishedAgent[];
+  /**
+   * The agents that have ended since the history was last cleared, newest first, those of
+   * `finished` left out. Absent when there are none.
+   */
+  history?: HistoryAgent[];
   /**
    * What the main session and every agent started since it began have spent, the ones that
    * are gone included. Absent while nothing is known.
@@ -338,7 +361,10 @@ export interface WorkspaceState {
   questions: QuestionInfo[];
   /** Latest messages sent to the user, newest first. */
   inbox: MessageInfo[];
-  /** Workflow runs in progress and the latest finished ones, newest first. */
+  /**
+   * Workflow runs in progress and the latest ones that have ended since the history of runs
+   * was last cleared, newest first.
+   */
   workflows: WorkflowRunInfo[];
   /** The plain shell pane: null until it is first shown, then whether its row is shown now. */
   shell: { open: boolean } | null;

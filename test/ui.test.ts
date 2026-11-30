@@ -12,6 +12,7 @@ import {
   percentTone,
   statusModel,
   type TreeRow,
+  toolCount,
   topbarHit,
   topbarModel,
   tree,
@@ -23,7 +24,7 @@ import {
 import { createStatusView } from "../src/ui/status.ts";
 import { createTopbarView } from "../src/ui/topbar.ts";
 
-const noActions = { run() {}, version: "1.2.3" };
+const noActions = { run() {}, clearHistory() {}, version: "1.2.3" };
 const quiet = {
   toggle() {},
   openGroup() {},
@@ -34,6 +35,7 @@ const quiet = {
   questions() {},
   run() {},
   main() {},
+  clearHistory() {},
 };
 
 /** The rows that stand for running agents, without the main session's. */
@@ -168,12 +170,8 @@ describe("model", () => {
         agent("old"),
       ]),
     );
-    expect(limited?.capabilities).toEqual([
-      "tools all except Edit, Write",
-      "mcp github",
-      "skills review",
-    ]);
-    expect(open?.capabilities).toEqual(["tools all"]);
+    expect(limited?.capabilities).toEqual(["mcp github", "skills review"]);
+    expect(open?.capabilities).toEqual([]);
     expect(old?.capabilities).toEqual([]);
   });
 
@@ -324,16 +322,18 @@ describe("workflows in the status pane", () => {
       state: "running",
       tone: "good",
       steps: [
-        { name: "explore", style: { glyph: "✓", label: "done", tone: "good" } },
-        { name: "build", style: { glyph: "◆", label: "needs you", tone: "attention" } },
-        { name: "review", style: { glyph: "○", label: "pending", tone: "muted" } },
+        { name: "explore", style: { glyph: "✓", label: "done", tone: "good" }, cost: null },
+        { name: "build", style: { glyph: "◆", label: "needs you", tone: "attention" }, cost: null },
+        { name: "review", style: { glyph: "○", label: "pending", tone: "muted" }, cost: null },
       ],
+      cost: null,
     });
     expect(workflowLine({ ...run, state: "failed" })).toEqual({
       id: 3,
       heading: "#3 feature",
       state: "failed",
       tone: "bad",
+      cost: null,
       steps: [],
     });
   });
@@ -345,11 +345,12 @@ describe("workflows in the status pane", () => {
     await harness.renderOnce();
     const frame = harness.captureCharFrame();
     expect(frame).toContain("WORKFLOWS");
-    expect(frame).toContain("#3 feature  running");
+    expect(frame).toMatch(/#3 feature\s+running/);
     expect(frame).toContain("  ✓ explore");
     expect(frame).toContain("  ◆ build needs you");
     expect(frame).toContain("  ○ review");
-    expect(frame).toContain("#2 feature  done");
+    expect(frame).toMatch(/HISTORY 1\s+clear/);
+    expect(frame).toMatch(/#2 feature\s+done/);
 
     view.update(workspace([]), NOW);
     await harness.renderOnce();
@@ -418,6 +419,7 @@ describe("panes", () => {
     const pressed: [string, string | undefined][] = [];
     const view = createStatusView(harness.renderer, {
       run: (action, subject) => pressed.push([action, subject]),
+      clearHistory() {},
       version: "1.2.3",
     });
     view.update(workspace([], { detail: "I have started a reviewer agent on this branch." }), NOW);
@@ -796,6 +798,7 @@ describe("clicking lines of the status pane", () => {
     const pressed: [string, string | undefined][] = [];
     const view = createStatusView(harness.renderer, {
       run: (action, subject) => pressed.push([action, subject]),
+      clearHistory() {},
       version: "1.2.3",
     });
     view.update(
@@ -830,6 +833,7 @@ describe("clicking lines of the status pane", () => {
     const pressed: string[] = [];
     const view = createStatusView(harness.renderer, {
       run: (action) => pressed.push(action),
+      clearHistory() {},
       version: "1.2.3",
     });
     view.update({ ...workspace([agent("dev")]), workflows: [run], questions: [question] }, NOW);
@@ -957,5 +961,165 @@ describe("the top bar", () => {
       [{ workspace: "detach" }, line.indexOf("Detach") - 1],
       [{ workspace: "stop" }, line.indexOf("Stop") - 1],
     ]);
+  });
+});
+
+describe("the history and the tools of a session", () => {
+  const summary = {
+    tools: ["Read", "Edit", "Bash"],
+    denyTools: ["Edit"],
+    allow: [],
+    deny: [],
+    mcp: [],
+    plugins: [],
+    memory: false,
+  };
+  const history = [
+    {
+      id: "g2",
+      name: "fix",
+      role: "developer",
+      result: "Fixed the parser.",
+      costUsd: 1.5,
+      endedAt: 2,
+    },
+    { id: "g1", name: "scout", role: null, result: null, costUsd: null, endedAt: 1 },
+  ];
+
+  test("the tools are counted: those called among those the session has", () => {
+    expect(toolCount(summary, ["Read", "Edit", "mcp__dwa__ask"])).toEqual({ used: 1, total: 2 });
+    expect(toolCount(null, ["Read"])).toBeNull();
+    // Every tool but the ones taken away, when the session has no list.
+    const all = toolCount({ ...summary, tools: undefined }, []);
+    expect(all?.used).toBe(0);
+    expect(all?.total).toBeGreaterThan(3);
+    const [row] = agentRows(
+      workspace([agent("a", { capabilities: summary, toolsUsed: ["Bash"] })]),
+    );
+    expect(row?.tools).toEqual({ used: 1, total: 2 });
+  });
+
+  test("the ended agents come under the tree with what each cost", () => {
+    const rows = tree({ ...workspace([agent("a")]), history });
+    const past = rows.filter((row) => row.kind === "history" || row.kind === "history-head");
+    expect(past.map((row) => row.key)).toEqual(["history", "gone:g2", "gone:g1"]);
+    expect(past.map((row) => drawn(row, 26))).toEqual([
+      ["", "HISTORY 2            clear"],
+      ["✓ fix  developer     $1.50"],
+      ["– scout"],
+    ]);
+    // They are not counted among the agents.
+    expect(agentsRange(rows, 0, 40)).toBe("AGENTS 1");
+    expect(tree(workspace([agent("a")])).some((row) => row.kind === "history-head")).toBe(false);
+  });
+
+  test("the pane clears the history after asking, and opens the tools at a click", async () => {
+    const harness = await createTestRenderer({ width: 34, height: 30 });
+    let cleared = 0;
+    const tooled: string[] = [];
+    const view = createAgentsView(harness.renderer, {
+      ...quiet,
+      clearHistory: () => cleared++,
+      tools: (id) => tooled.push(id),
+    });
+    view.update(
+      { ...workspace([agent("a", { capabilities: summary, toolsUsed: ["Read"] })]), history },
+      NOW,
+    );
+    await harness.renderOnce();
+    let lines = harness.captureCharFrame().split("\n");
+    expect(lines.some((line) => line.includes("HISTORY 2") && line.includes("clear"))).toBe(true);
+    expect(lines.some((line) => line.includes("✓ fix") && line.includes("$1.50"))).toBe(true);
+
+    const button = lines.findIndex((line) => line.includes("tools (1/2)"));
+    expect(button).toBeGreaterThan(-1);
+    await harness.mockMouse.click(4, button);
+    expect(tooled).toEqual(["id-a"]);
+
+    harness.mockInput.pressKey("c");
+    await harness.renderOnce();
+    expect(harness.captureCharFrame()).toContain("Clear the history");
+    harness.mockInput.pressKey("n");
+    expect(cleared).toBe(0);
+    // A click on the title asks the same.
+    await harness.mockMouse.click(
+      4,
+      lines.findIndex((line) => line.includes("HISTORY 2")),
+    );
+    harness.mockInput.pressKey("y");
+    expect(cleared).toBe(1);
+
+    // An ended agent's report is shown under the list when it is chosen.
+    await harness.mockMouse.click(
+      4,
+      lines.findIndex((line) => line.includes("✓ fix")),
+    );
+    await harness.renderOnce();
+    lines = harness.captureCharFrame().split("\n");
+    expect(lines.some((line) => line.includes("Fixed the parser."))).toBe(true);
+    harness.renderer.destroy();
+  });
+
+  test("the status pane lists the ended runs with their cost, the last one with its steps", async () => {
+    const step = {
+      attempt: 1,
+      dependsOn: [],
+      agent: null,
+      result: null,
+      error: null,
+      needsAttention: false,
+    };
+    const run: WorkflowRunInfo = {
+      id: 5,
+      name: "feature",
+      input: "",
+      state: "running",
+      startedBy: "user",
+      createdAt: NOW,
+      finishedAt: null,
+      costUsd: 0.5,
+      steps: [{ ...step, id: "build", state: "running", costUsd: 0.5 }],
+    };
+    const done: WorkflowRunInfo = {
+      ...run,
+      id: 4,
+      state: "done",
+      costUsd: 2.25,
+      steps: [{ ...step, id: "build", state: "done", costUsd: 2.25 }],
+    };
+    const state = {
+      ...workspace([]),
+      workflows: [run, done, { ...done, id: 3, state: "failed" as const }],
+    };
+    const model = statusModel(state, NOW);
+    expect(model.workflows.map((line) => [line.id, line.cost, line.steps.length])).toEqual([
+      [5, "$0.50", 1],
+    ]);
+    expect(model.history.map((line) => [line.id, line.cost, line.steps.length])).toEqual([
+      [4, "$2.25", 1],
+      [3, "$2.25", 0],
+    ]);
+
+    const harness = await createTestRenderer({ width: 30, height: 50 });
+    let cleared = 0;
+    const view = createStatusView(harness.renderer, {
+      ...noActions,
+      clearHistory: () => cleared++,
+    });
+    view.update(state, NOW);
+    await harness.renderOnce();
+    const lines = harness.captureCharFrame().split("\n");
+    expect(lines.some((line) => /#5 feature\s+\$0\.50 running/.test(line))).toBe(true);
+    expect(lines.some((line) => /● build\s+\$0\.50/.test(line))).toBe(true);
+    expect(lines.some((line) => /#4 feature\s+\$2\.25 done/.test(line))).toBe(true);
+    expect(lines.some((line) => /✓ build\s+\$2\.25/.test(line))).toBe(true);
+    expect(lines.some((line) => /#3 feature\s+\$2\.25 failed/.test(line))).toBe(true);
+    const title = lines.findIndex((line) => line.includes("HISTORY 2"));
+    // Only the word at the right clears.
+    await harness.mockMouse.click(3, title);
+    expect(cleared).toBe(0);
+    await harness.mockMouse.click(lines[title]?.indexOf("clear") ?? 0, title);
+    expect(cleared).toBe(1);
+    harness.renderer.destroy();
   });
 });

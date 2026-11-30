@@ -200,6 +200,12 @@ interface Shown {
 }
 /** The id of the newest message to the user when they last cleared them. */
 const META_INBOX_CLEARED = "inbox_cleared";
+/** When the user last cleared the history of ended agents, and that of ended workflow runs. */
+const META_HISTORY_CLEARED = "history_cleared";
+const META_RUNS_CLEARED = "runs_cleared";
+/** The ended agents and the ended workflow runs a state carries at most. */
+const HISTORY_AGENTS = 30;
+const HISTORY_RUNS = 10;
 /** Messages to the user a state carries: what the status pane and its dialog show. */
 const INBOX_SIZE = 20;
 const SHELL_NAME = "shell";
@@ -388,6 +394,8 @@ export class Workspace {
   private readonly notes = new Map<string, string>();
   /** Tool calls of the turn under way that have no result yet, by session and by call id. */
   private readonly calls = new Map<string, Map<string, { tool: string; detail: string | null }>>();
+  /** Names of the tools a session has called, kept beside the stored events (`usedBy`). */
+  private readonly used = new Map<string, Set<string>>();
   /** What a leading main session has done itself in its current turn, by session id. */
   private readonly nudges = new Map<string, NudgeState>();
   /** Which sessions lead (and so are reminded), found once per start of each; null for the rest. */
@@ -483,6 +491,7 @@ export class Workspace {
     this.telemetry.delete(agentId);
     this.capabilities.delete(agentId);
     this.calls.delete(agentId);
+    this.used.delete(agentId);
     this.nudges.delete(agentId);
     this.leading.delete(agentId);
     this.awaitingTask.delete(agentId);
@@ -766,6 +775,7 @@ export class Workspace {
         waitingOn: null,
         open: false,
         capabilities: this.capabilitiesOf(row.id),
+        ...(this.usedBy(row.id).size > 0 ? { toolsUsed: [...this.usedBy(row.id)] } : {}),
       };
     }
   }
@@ -1513,7 +1523,10 @@ export class Workspace {
       if (blocked || request.refused) {
         const source = blocked ? "blocked" : tool === "Skill" ? "skill" : "unreadable";
         store.addRefusal({ agentId, at: now, source, tool, detail });
-      } else if (id) open.set(id, { tool, detail });
+      } else {
+        this.usedBy(agentId).add(tool);
+        if (id) open.set(id, { tool, detail });
+      }
     } else if (request.event === "PostToolUse" || request.event === "PostToolUseFailure") {
       if (id) open.delete(id);
     } else if (request.event === "PermissionDenied" && tool) {
@@ -1774,6 +1787,7 @@ export class Workspace {
         waitingOn: null,
         open: row.kind === "agent" && pane.inWorkspace,
         capabilities: this.capabilitiesOf(row.id),
+        ...(this.usedBy(row.id).size > 0 ? { toolsUsed: [...this.usedBy(row.id)] } : {}),
         pendingRestart: store.pendingRestart(row.id) || undefined,
       });
     }
@@ -1850,7 +1864,13 @@ export class Workspace {
       }
     }
     const main = live.find((agent) => agent.kind === "main") ?? null;
-    const workflows = workflowRuns(store);
+    const runsCleared = Number(store.getMeta(META_RUNS_CLEARED)) || 0;
+    const workflows = workflowRuns(store, HISTORY_RUNS, runsCleared ? runsCleared + 1 : 0);
+    // The ones shown under the session they ended for are not listed a second time.
+    const under = new Set(finished.map((agent) => agent.id));
+    const history = store
+      .endedAgents(Number(store.getMeta(META_HISTORY_CLEARED)) || 0, HISTORY_AGENTS)
+      .filter((agent) => !under.has(agent.id));
     const agents = treeOrder({
       main,
       agents: live.filter((agent) => agent.kind === "agent"),
@@ -1869,6 +1889,7 @@ export class Workspace {
       main,
       agents,
       ...(finished.length > 0 ? { finished } : {}),
+      ...(history.length > 0 ? { history } : {}),
       ...(total !== null
         ? {
             costs: {
@@ -2134,6 +2155,18 @@ export class Workspace {
     const { store } = this.deps;
     const last = store.lastMessageTo(USER);
     if (last) store.setMeta(META_INBOX_CLEARED, String(last.id));
+  }
+
+  /**
+   * Takes what has ended so far out of a history: the agents pane's of ended agents, or the
+   * status pane's of ended workflow runs. Nothing is deleted: only the point from which they
+   * are listed moves.
+   */
+  clearHistory(of: "agents" | "runs"): void {
+    this.deps.store.setMeta(
+      of === "agents" ? META_HISTORY_CLEARED : META_RUNS_CLEARED,
+      String(this.now()),
+    );
   }
 
   async toolsInfo(target: string): Promise<ToolsInfo> {
@@ -2705,6 +2738,16 @@ export class Workspace {
   }
 
   /** The short form of what a session was started with, kept in memory after the first look. */
+  /** The tools a session has called: read from its events once, then kept as calls come in. */
+  private usedBy(agentId: string): Set<string> {
+    let used = this.used.get(agentId);
+    if (!used) {
+      used = new Set(this.deps.store.toolsUsed(agentId));
+      this.used.set(agentId, used);
+    }
+    return used;
+  }
+
   private capabilitiesOf(agentId: string): SessionSummary | null {
     const known = this.capabilities.get(agentId);
     if (known !== undefined) return known;

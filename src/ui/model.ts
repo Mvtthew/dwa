@@ -13,6 +13,7 @@ import type {
 } from "../shared/protocol.ts";
 import { capabilityLines, type SessionSummary } from "../shared/roles.ts";
 import { SHORTCUT_CATEGORIES, type ShortcutCategory } from "../shared/shortcuts.ts";
+import { BUILTIN_TOOLS } from "../shared/tools.ts";
 import { buildTree, type TreeNode } from "../shared/tree.ts";
 
 export type Tone = "good" | "muted" | "attention" | "bad";
@@ -85,17 +86,38 @@ export function wrapAll(text: string, width: number): string[] {
 }
 
 /**
- * What a session was started with, in a few short lines: always the tools, and the MCP servers,
- * plugins and skills only when there is something to say. Empty when it was not recorded.
+ * What a session was started with besides its tools, in a few short lines: the MCP servers,
+ * plugins and skills, each only when there is something to say. The tools are a count
+ * (`toolCount`) that opens their dialog.
  */
 export function capabilityNote(summary: SessionSummary | null): string[] {
   if (!summary) return [];
   const lines = new Map(capabilityLines(summary));
-  const note = [`tools ${lines.get("tools")}`];
+  const note: string[] = [];
   if (summary.mcp.length > 0) note.push(`mcp ${lines.get("mcp")}`);
   if (summary.plugins.length > 0) note.push(`plugins ${lines.get("plugins")}`);
   if (summary.skills) note.push(`skills ${lines.get("skills")}`);
   return note;
+}
+
+/**
+ * How many of its built-in tools a session has called, and how many it has. Null when what
+ * it was started with was not recorded.
+ */
+export function toolCount(
+  summary: SessionSummary | null,
+  called: string[] = [],
+): { used: number; total: number } | null {
+  if (!summary) return null;
+  const has = (summary.tools ?? [...BUILTIN_TOOLS]).filter(
+    (name) => !summary.denyTools.includes(name),
+  );
+  return { used: has.filter((name) => called.includes(name)).length, total: has.length };
+}
+
+/** A spend as the panes show it: "$0.42". */
+export function spent(costUsd: number | null | undefined): string | null {
+  return costUsd == null ? null : `$${costUsd.toFixed(2)}`;
 }
 
 /**
@@ -118,12 +140,22 @@ export function agentNote(agent: AgentInfo): string | null {
 }
 
 /** What a row of the agents pane stands for. */
-export type TreeRowKind = "main" | "lead" | "agent" | "finished" | "workflow";
+export type TreeRowKind =
+  | "main"
+  | "lead"
+  | "agent"
+  | "finished"
+  | "workflow"
+  /** The title of the history, which clears it, and an agent that has ended. */
+  | "history-head"
+  | "history";
 
 /**
  * One row of the agents pane, which shows who works for whom as a tree: the main session, a
  * session that leads a part, any other agent, an agent that has finished for a part, or a
- * workflow run. A part and a run take two lines, the rest one.
+ * workflow run. A part and a run take two lines, the rest one. Under the tree comes the history:
+ * a title after an empty line, then the agents that have ended, the newest first, each with what
+ * it cost.
  */
 export interface TreeRow {
   /** Stays the same while the thing it stands for is there: the cursor follows it. */
@@ -154,6 +186,10 @@ export interface TreeRow {
   contextPercent?: number | null;
   /** Of a part: how many of its agents have reported, and what it has cost. */
   part?: { done: number; total: number; cost: string | null };
+  /** Of an agent in the history: what it spent in all; null when it never said. */
+  cost?: string | null;
+  /** How many of its built-in tools the session has called, and how many it has. */
+  tools?: { used: number; total: number };
   /** The question it waits for the user to answer. */
   questionId?: number;
   /** The running agents that end with it when it is stopped, by name. */
@@ -182,7 +218,11 @@ export function tree(state: WorkspaceState): TreeRow[] {
           ? running(item.children)
           : [],
     );
-  const agentRow = (agent: AgentInfo, children: TreeNode[]) => ({
+  const agentRow = (agent: AgentInfo, children: TreeNode[]) => {
+    const tools = toolCount(agent.capabilities, agent.toolsUsed);
+    return { ...agentPart(agent, children), ...(tools ? { tools } : {}) };
+  };
+  const agentPart = (agent: AgentInfo, children: TreeNode[]) => ({
     agentId: agent.id,
     name: agent.name,
     role: agent.role && agent.role !== agent.name ? agent.role : null,
@@ -285,8 +325,49 @@ export function tree(state: WorkspaceState): TreeRow[] {
     walk(built.under, 1, []);
   }
   walk(built.top, 0, []);
+
+  const history = state.history ?? [];
+  if (history.length > 0) {
+    const plain = {
+      depth: 0,
+      rails: [],
+      last: true,
+      parent: false,
+      role: null,
+      open: false,
+      workers: [],
+      capabilities: [],
+      notices: [],
+    };
+    rows.push({
+      ...plain,
+      key: HISTORY_ROW,
+      kind: "history-head",
+      // After the tree comes an empty line; with no tree above it the title stands alone.
+      height: rows.length > 0 ? 2 : 1,
+      name: `HISTORY ${history.length}`,
+      style: STOPPED,
+      detail: null,
+    });
+    for (const agent of history) {
+      rows.push({
+        ...plain,
+        key: `gone:${agent.id}`,
+        kind: "history",
+        height: 1,
+        name: agent.name,
+        role: agent.role && agent.role !== agent.name ? agent.role : null,
+        style: agent.result === null ? STOPPED : REPORTED,
+        detail: agent.result,
+        cost: spent(agent.costUsd),
+      });
+    }
+  }
   return rows;
 }
+
+/** The key of the row that is the history's title. */
+export const HISTORY_ROW = "history";
 
 /** The key of the main session's row. */
 export const MAIN_ROW = "main";
@@ -342,6 +423,39 @@ export function treeLines(row: TreeRow, width: number): Seg[][] {
       line.push({ text: `  ${context}`, tone: contextTone(row.contextPercent ?? 0) });
     }
     return [line];
+  }
+
+  if (row.kind === "history-head") {
+    const clear = "clear";
+    const title: Seg[] = [
+      { text: fit(row.name, Math.max(0, width - clear.length - 1)), bold: true },
+      ...(width >= row.name.length + clear.length + 2
+        ? [{ text: " ".repeat(width - row.name.length - clear.length) }, { text: clear, dim: true }]
+        : []),
+    ];
+    return row.height === 2 ? [[], title] : [title];
+  }
+
+  if (row.kind === "history") {
+    // The name at the left, what it cost at the right; its report is under the list when chosen.
+    const cost = row.cost ?? "";
+    const left = Math.max(0, width - (cost ? cost.length + 1 : 0));
+    const head = fit(`${row.style.glyph} ${row.name}`, left);
+    const role =
+      row.role && left - head.length >= 2 + Math.min(row.role.length, 3)
+        ? `  ${fit(row.role, left - head.length - 2)}`
+        : "";
+    return [
+      [
+        { text: head + role, dim: true },
+        ...(cost
+          ? [
+              { text: " ".repeat(Math.max(1, width - head.length - role.length - cost.length)) },
+              { text: cost, dim: true },
+            ]
+          : []),
+      ],
+    ];
   }
 
   if (row.kind === "finished") {
@@ -572,23 +686,30 @@ export interface WorkflowLine {
   heading: string;
   state: WorkflowRunState;
   tone: Tone;
-  /** The steps of a run in progress; a finished run is shown as its heading only. */
-  steps: { name: string; style: ActivityStyle }[];
+  /** What its agents have spent together; null while none has said. */
+  cost: string | null;
+  /**
+   * The steps, each with what its agents spent, of a run in progress and of one shown
+   * `expanded`; any other finished run is its heading only.
+   */
+  steps: { name: string; style: ActivityStyle; cost: string | null }[];
 }
 
-export function workflowLine(run: WorkflowRunInfo): WorkflowLine {
+export function workflowLine(run: WorkflowRunInfo, expanded = false): WorkflowLine {
   return {
     id: run.id,
     heading: `#${run.id} ${run.name}`,
     state: run.state,
     tone: RUN_TONE[run.state],
+    cost: spent(run.costUsd),
     steps:
-      run.state === "running"
+      run.state === "running" || expanded
         ? run.steps.map((step) => ({
             name: step.id,
             style: step.needsAttention
               ? { glyph: "◆", label: "needs you", tone: "attention" }
               : STEP[step.state],
+            cost: spent(step.costUsd),
           }))
         : [],
   };
@@ -625,8 +746,10 @@ export interface StatusModel {
   questions: { id: number; forUser: boolean; heading: string; text: string }[];
   /** Latest messages to the user, newest first. */
   inbox: { from: string; age: string }[];
-  /** Workflow runs, newest first. */
+  /** The workflow runs in progress, newest first, with their steps. */
   workflows: WorkflowLine[];
+  /** The runs that have ended, newest first; the last one with its steps. */
+  history: WorkflowLine[];
 }
 
 function limitMeter(label: string, limit: UsageLimit | null | undefined, nowMs: number): Meter {
@@ -713,7 +836,12 @@ export function statusModel(state: WorkspaceState, nowMs: number): StatusModel {
       from: message.from,
       age: ago(message.createdAt, nowMs),
     })),
-    workflows: state.workflows.map(workflowLine),
+    workflows: state.workflows
+      .filter((run) => run.state === "running")
+      .map((run) => workflowLine(run)),
+    history: state.workflows
+      .filter((run) => run.state !== "running")
+      .map((run, index) => workflowLine(run, index === 0)),
   };
 }
 

@@ -45,6 +45,8 @@ export interface AgentsActions {
   run(runId: number): void;
   /** Put the focus on the main session. */
   main(): void;
+  /** Take the agents that have ended out of the history. */
+  clearHistory(): void;
 }
 
 export interface AgentsView {
@@ -60,7 +62,7 @@ interface RowNodes {
 /** What the user is asked to confirm with y before it is done. */
 interface Pending {
   key: string;
-  action: "stop" | "restart";
+  action: "stop" | "restart" | "clear";
 }
 
 function part(seg: Seg): Part {
@@ -76,7 +78,8 @@ function part(seg: Seg): Part {
  * part with its agents; what the user started stands beside it. A part and a workflow run take
  * two lines, every other row one, and the list scrolls when it is longer than the pane. Click a
  * row or press Enter on it to show that agent beside the main session, and again to hide it.
- * Questions and messages to the user are in the top bar and the event feed.
+ * Under the tree is the history: the agents that have ended, with what each cost; Enter on its
+ * title, or c, clears it. Questions and messages to the user are in the top bar and the event feed.
  */
 export function createAgentsView(renderer: CliRenderer, actions: AgentsActions): AgentsView {
   const root = new BoxRenderable(renderer, {
@@ -97,7 +100,16 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
     verticalScrollbarOptions: { visible: false },
     horizontalScrollbarOptions: { visible: false },
   });
-  const footer = createText(renderer, "agents-footer");
+  // Not selectable: its line with the tools is clicked.
+  const footer = createText(renderer, "agents-footer", undefined, false);
+  /** The line of the footer that opens the tools of the chosen session; -1 when there is none. */
+  let toolsLine = -1;
+  footer.onMouseDown = (event) => {
+    const row = current[cursor];
+    if (toolsLine !== -1 && event.y - footer.screenY === toolsLine && row?.agentId) {
+      actions.tools(row.agentId);
+    }
+  };
   root.add(header);
   root.add(list);
   // Takes the rows the list leaves, which keeps the footer on the last rows of the pane.
@@ -118,9 +130,11 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   const paintRow = (row: TreeRow, node: RowNodes, selected: boolean) => {
     // Two columns of marks: the cursor, and whether the session is shown.
     const lines = treeLines(row, Math.max(0, width() - 2));
+    // The title of the history stands under an empty line: the cursor is beside the title.
+    const marked = row.kind === "history-head" ? lines.length - 1 : 0;
     node.text.content = styled(
       lines.map((line, index) => [
-        index === 0 && selected ? accent("▌") : " ",
+        index === marked && selected ? accent("▌") : " ",
         index === 0 && row.open && row.kind !== "main" ? "▸" : " ",
         ...line.map(part),
       ]),
@@ -129,7 +143,10 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
 
   const hint = (row: TreeRow | undefined): string => {
     if (!row || row.kind === "finished") return "";
-    if (row.kind === "main") return "enter: go to main";
+    if (row.kind === "history-head") return "enter: clear the history";
+    if (row.kind === "history") return "c: clear the history";
+    if (row.kind === "main")
+      return row.tools ? "enter: go to main · t: tools" : "enter: go to main";
     if (row.kind === "workflow") return "enter: open the run";
     const keys = ["enter: show / hide", "t: tools", "s: stop", "r: restart"];
     if (row.questionId !== undefined) keys.push("q: answer");
@@ -138,8 +155,19 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
 
   const footerLines = (): Part[][] => {
     const row = current[cursor];
-    if (!current.some((item) => item.kind !== "main")) {
+    toolsLine = -1;
+    const past = (item: TreeRow | undefined) =>
+      item?.kind === "history" || item?.kind === "history-head";
+    if (!past(row) && !current.some((item) => item.kind !== "main" && !past(item))) {
       return [[dim("No agents running.")], [dim("dwa agent spawn <name>")]];
+    }
+    if (pending?.action === "clear" && row && row.key === pending.key) {
+      return [
+        ...wrap("Clear the history of ended agents?", width(), 4).map((line) => [
+          tone("attention", line),
+        ]),
+        [dim("y: yes · any other key: no")],
+      ];
     }
     if (pending && row && row.key === pending.key) {
       const with_ =
@@ -152,13 +180,21 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
         [dim("y: yes · any other key: no")],
       ];
     }
-    return [
+    const top: Part[][] = [
       ...(row?.notices ?? []).map((line) => [tone("attention", fit(`↻ ${line}`, width()))]),
-      // An agent that has finished: the start of what it reported, on more than its one line.
-      ...(row?.kind === "finished" && row.detail
+      // An agent that has ended: the start of what it reported, on more than its one line.
+      ...((row?.kind === "finished" || row?.kind === "history") && row.detail
         ? wrap(row.detail, width(), 3).map((line) => [dim(line)])
         : []),
-      // What the selected agent may use, so the list stays short.
+    ];
+    // The tools as a count of those it has called among those it has: a click opens them.
+    if (row?.tools && row.agentId) {
+      toolsLine = top.length;
+      top.push([bold(fit(`tools (${row.tools.used}/${row.tools.total})`, width()))]);
+    }
+    return [
+      ...top,
+      // What else the selected agent may use, so the list stays short.
       ...(row?.capabilities ?? []).flatMap((line) =>
         wrap(line, width()).map((text) => [dim(text)]),
       ),
@@ -186,6 +222,10 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   const activate = (row: TreeRow) => {
     if (row.kind === "main") return actions.main();
     if (row.kind === "workflow" && row.runId !== undefined) return actions.run(row.runId);
+    if (row.kind === "history-head") {
+      pending = { key: row.key, action: "clear" };
+      return paint();
+    }
     if (!row.agentId) return;
     // A part is shown with the agents that work for it; shown already, it alone is hidden.
     if (row.kind === "lead" && !row.open) return actions.openGroup(row.agentId);
@@ -229,10 +269,17 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
     if (pending) {
       const { action, key: asked } = pending;
       pending = null;
-      if (key.name === "y" && row?.key === asked && row.agentId) {
-        if (action === "stop") actions.stop(row.agentId);
+      if (key.name === "y" && row?.key === asked) {
+        if (action === "clear") actions.clearHistory();
+        else if (!row.agentId) return paint();
+        else if (action === "stop") actions.stop(row.agentId);
         else actions.restart(row.agentId);
       }
+      return paint();
+    }
+    if (key.name === "c") {
+      if (!row || !current.some((item) => item.kind === "history-head")) return;
+      pending = { key: row.key, action: "clear" };
       return paint();
     }
     if (key.name === "j" || key.name === "down") return select(cursor + 1);
@@ -240,7 +287,7 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
     if (key.name === "x") return actions.close();
     const agent = row && (row.kind === "agent" || row.kind === "lead") ? row : undefined;
     if (key.name === "t") {
-      if (agent?.agentId) actions.tools(agent.agentId);
+      if (row?.agentId && (agent || row.tools)) actions.tools(row.agentId);
       return;
     }
     if (key.name === "s" || key.name === "r") {

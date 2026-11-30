@@ -4,6 +4,7 @@ import type {
   AgentActivity,
   AgentKind,
   AgentState,
+  HistoryAgent,
   WorkflowRunState,
   WorkflowStepState,
 } from "../shared/protocol.ts";
@@ -658,6 +659,40 @@ export class Store {
       .all(spawnerId) as { id: string; name: string; role: string | null; result: string | null }[];
   }
 
+  /**
+   * The agents that ended after `since`, newest first, at most `limit`, each with what it has
+   * spent in all.
+   */
+  endedAgents(since: number, limit: number): HistoryAgent[] {
+    return this.db
+      .query(
+        `SELECT id, name, role, result_line AS result,
+           CASE WHEN cost_last IS NULL AND cost_base = 0 THEN NULL
+                ELSE cost_base + COALESCE(cost_last, 0) END AS costUsd,
+           stopped_at AS endedAt
+         FROM agents WHERE kind = 'agent' AND state = 'stopped' AND stopped_at > ?
+         ORDER BY stopped_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(since, limit) as HistoryAgent[];
+  }
+
+  /**
+   * What the agents of a workflow run have spent, one row for each agent of each step with
+   * every attempt counted; null for an agent that never said.
+   */
+  runSpend(runId: number): { stepId: string; agentId: string; spentUsd: number | null }[] {
+    return this.db
+      .query(
+        `SELECT s.step_id AS stepId, a.id AS agentId,
+           CASE WHEN a.cost_last IS NULL AND a.cost_base = 0 THEN NULL
+                ELSE a.cost_base + COALESCE(a.cost_last, 0) END AS spentUsd
+         FROM (SELECT DISTINCT step_id, agent_id FROM workflow_steps
+               WHERE run_id = ? AND agent_id IS NOT NULL) AS s
+         JOIN agents AS a ON a.id = s.agent_id`,
+      )
+      .all(runId) as { stepId: string; agentId: string; spentUsd: number | null }[];
+  }
+
   /** What a session has spent, as stored (`costAfter`). */
   spend(id: string): { base: number; last: number | null } {
     const row = this.db
@@ -1002,17 +1037,22 @@ export class Store {
       .all() as WorkflowRunRow[];
   }
 
-  /** Runs in progress plus the latest `finished` ended ones, newest first. */
-  visibleWorkflowRuns(finished: number): WorkflowRunRow[] {
+  /**
+   * Runs in progress plus the latest `finished` ended ones, newest first; of the ended ones
+   * only those that ended after `since`.
+   */
+  visibleWorkflowRuns(finished: number, since = 0): WorkflowRunRow[] {
     return this.db
       .query(
         `SELECT ${RUN_COLUMNS} FROM workflow_runs
          WHERE state = 'running' OR id IN (
-           SELECT id FROM workflow_runs WHERE state != 'running' ORDER BY id DESC LIMIT ?
+           SELECT id FROM workflow_runs
+           WHERE state != 'running' AND COALESCE(finished_at, 0) >= ?
+           ORDER BY id DESC LIMIT ?
          )
          ORDER BY id DESC`,
       )
-      .all(finished) as WorkflowRunRow[];
+      .all(since, finished) as WorkflowRunRow[];
   }
 
   /** A run's steps in the order of its definition. */

@@ -155,4 +155,44 @@ describe("the store's cost rows", () => {
     expect(store.costRows(0)).toHaveLength(3);
     store.close();
   });
+
+  test("a run's spend is that of its steps' agents, and the ended agents are listed newest first", () => {
+    const store = new Store(":memory:");
+    store.insertAgent(agent("build", 100));
+    store.insertAgent(agent("review", 200));
+    store.insertAgent(agent("silent", 300));
+    store.setSpend("build", { base: 1, last: 0.5 });
+    store.setSpend("review", { base: 0, last: 0.25 });
+    const run = store.addWorkflowRun(
+      { name: "feature", definition: "{}", input: "", startedBy: "user", createdAt: 100 },
+      ["build", "review", "idle"],
+    );
+    for (const step of ["build", "review", "idle"]) store.startStep(run, step, 150);
+    store.setStepAgent(run, "build", "build");
+    store.setStepAgent(run, "review", "review");
+    store.setStepAgent(run, "idle", "silent");
+    // A second attempt by the same session counts that session once.
+    store.addStepAttempt(run, "build", 2, { agentId: "build", now: 400 });
+    const spend = store.runSpend(run).sort((a, b) => a.stepId.localeCompare(b.stepId));
+    expect(spend).toEqual([
+      { stepId: "build", agentId: "build", spentUsd: 1.5 },
+      { stepId: "idle", agentId: "silent", spentUsd: null },
+      { stepId: "review", agentId: "review", spentUsd: 0.25 },
+    ]);
+
+    store.markStopped("build", 500);
+    store.markStopped("silent", 600);
+    expect(store.endedAgents(0, 10).map((row) => [row.id, row.costUsd, row.endedAt])).toEqual([
+      ["silent", null, 600],
+      ["build", 1.5, 500],
+    ]);
+    expect(store.endedAgents(500, 10).map((row) => row.id)).toEqual(["silent"]);
+    expect(store.endedAgents(0, 1).map((row) => row.id)).toEqual(["silent"]);
+
+    store.finishWorkflowRun(run, "done", 700);
+    expect(store.visibleWorkflowRuns(3).map((row) => row.id)).toEqual([run]);
+    expect(store.visibleWorkflowRuns(3, 700).map((row) => row.id)).toEqual([run]);
+    expect(store.visibleWorkflowRuns(3, 701)).toEqual([]);
+    store.close();
+  });
 });
