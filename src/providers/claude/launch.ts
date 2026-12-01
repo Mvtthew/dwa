@@ -162,6 +162,10 @@ export function buildClaudeSettings(
     statusLine: { type: "command", command: commands.statusline },
     // No tips under the spinner: they are about the Claude command, not the workspace.
     spinnerTipsEnabled: false,
+    // The Claude command's own notifications (idle, input needed) are off in every session:
+    // the user's setting for them does not reach a session (docs/spikes.md, S5), and the
+    // workspace sends its own (src/daemon/notify.ts). See docs/spikes.md (S20).
+    preferredNotifChannel: "notifications_disabled",
     permissions: {
       allow: [`mcp__${APP_NAME}`, ...session.allow],
       ...(session.deny.length > 0 ? { deny: session.deny } : {}),

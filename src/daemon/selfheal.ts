@@ -668,7 +668,8 @@ export class Selfheal {
         agentName: store.getAgentName(byId),
         title: `proposes a fix${found.roleKey ? ` for role ${found.roleKey}` : ""}: ${input.summary}`,
         body: [input.reason, "", ...lines.map((line) => `- ${line}`)].join("\n"),
-        data: { proposal: id },
+        // `waits`: this is the item the user is notified of (`feedEvent`).
+        data: { proposal: id, waits: true },
       });
       void workspace
         .notify(`${APP_NAME}: a fix waits for your decision (${input.summary})`)

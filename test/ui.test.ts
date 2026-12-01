@@ -1016,7 +1016,7 @@ describe("the top bar", () => {
   });
 
   test("categories, the shell toggle, what waits for the user, and the keys", () => {
-    const segments = topbarModel(busy(), 140);
+    const segments = topbarModel(busy(), 160);
     expect(segments.map((segment) => segment.text.trim()).filter(Boolean)).toEqual([
       "Workflows",
       "Agents",
@@ -1031,6 +1031,8 @@ describe("the top bar", () => {
       "│",
       "? 2",
       "✉ 1",
+      "│",
+      "dwa settings",
       "Ctrl+Q then key · Alt+key",
       "│",
       "Detach",
@@ -1039,10 +1041,10 @@ describe("the top bar", () => {
     // The buttons that leave the workspace end at the right edge.
     const stop = segments.at(-1);
     expect([(stop?.x ?? 0) + (stop?.text.length ?? 0), stop?.action]).toEqual([
-      140,
+      160,
       { workspace: "stop" },
     ]);
-    expect(topbarHit(segments, 140 - " Detach  Stop ".length)?.action).toEqual({
+    expect(topbarHit(segments, 160 - " Detach  Stop ".length)?.action).toEqual({
       workspace: "detach",
     });
     expect(segments.find((segment) => segment.text === " Shell ")?.on).toBe(true);
@@ -1050,6 +1052,8 @@ describe("the top bar", () => {
     expect(segments.find((segment) => segment.text === " ? 2 ")?.tone).toBe("attention");
     expect(topbarHit(segments, 1)?.action).toEqual({ menu: "Workflows" });
     expect(topbarHit(segments, " Workflows ".length)?.action).toEqual({ menu: "Agents" });
+    const settings = segments.find((segment) => segment.text === " dwa settings ");
+    expect(topbarHit(segments, (settings?.x ?? -2) + 1)?.action).toEqual({ popup: "settings" });
     const separator = segments.find((segment) => segment.quiet);
     expect(topbarHit(segments, separator?.x ?? -1)).toBeUndefined();
   });
@@ -1060,6 +1064,10 @@ describe("the top bar", () => {
     const narrow = topbarModel(busy(), 40).map((segment) => segment.text.trim());
     expect(narrow).toContain("Workspace");
     expect(narrow).not.toContain("✉ 1");
+    // The settings come last on the left, so they give way before what waits for the user.
+    const tight = topbarModel(busy(), 90).map((segment) => segment.text.trim());
+    expect(tight).toContain("✉ 1");
+    expect(tight).not.toContain("dwa settings");
     expect(narrow.some((text) => text.includes("Alt+key"))).toBe(false);
     expect(narrow).not.toContain("Stop");
     // The buttons come before the keys: a bar with room for one of the two has the buttons.

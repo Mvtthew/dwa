@@ -34,6 +34,12 @@ const POPUPS: Record<PopupKind, { title: string; command: string; width: number;
     questions: { title: "Questions", command: "wizard questions", width: 80, height: 60 },
     ended: { title: "Ended agent", command: "wizard ended", width: 70, height: 80 },
     logo: { title: "Logo effects", command: "wizard logo", width: 70, height: 60 },
+    settings: {
+      title: `${APP_NAME} settings`,
+      command: "wizard settings",
+      width: 70,
+      height: 90,
+    },
     palette: { title: APP_NAME, command: "palette", width: 60, height: 70 },
   };
 

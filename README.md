@@ -275,6 +275,38 @@ curl -s --unix-socket "$DWA_SOCKET" http://localhost/state
 
 The state has every running session with what it is doing, the open questions, `costs` (`totalUsd`, `limits`, `crossed`) and `tally` (agents started and done since the main session began). The key is read from your personal config only; in a project's file it is ignored.
 
+### Notifications
+
+The Claude command's own notifications (a session is idle, a session needs input) are switched off in every dwa session: with several sessions they arrive for each of them. dwa sends its own instead, and you choose which. Open "dwa settings" in the top bar (or in the menu, the prefix then `p`) and go to "Notifications…"; from the same place you reach leader mode, the cost limits and the logo effects.
+
+| Switch                                                         | Key              | Without the key |
+| -------------------------------------------------------------- | ---------------- | --------------- |
+| A question for you                                             | `question`       | on              |
+| A session waits for a permission or input                      | `input_needed`   | on              |
+| A proposed fix waits for your decision                         | `fix_waiting`    | on              |
+| A message to you                                               | `message`        | off             |
+| The main session ended a turn you did not start, or a long one | `main_turn`      | on              |
+| A workflow run ended (done, failed or cancelled)               | `workflow_ended` | on              |
+| An agent's result that goes to you                             | `agent_result`   | on              |
+| Every agent's turn end                                         | `agent_turn`     | off             |
+| A turn failed                                                  | `turn_failed`    | on              |
+| An agent ended unexpectedly or never got its task              | `agent_died`     | on              |
+| A usage limit is near                                          | `usage_near`     | on              |
+| A cost limit was passed                                        | `cost_limit`     | off             |
+
+They are delivered through any of four ways: the system banner (`banner`, on), an escape sequence to the terminals attached to the workspace (`terminal`), `terminal-notifier` when it is installed, which brings your terminal forward on a click and otherwise leaves it to the banner (`terminal_notifier`), and a sound (`sound`). The banner, terminal-notifier and the sound are for macOS; elsewhere only the terminal's way works. Events of one kind that come together are one notification, and the sound plays once.
+
+The main session's turn end is told when something else started the turn (an agent's result, a message, a task dwa typed) or when the turn took at least `turn_seconds` (30); a short answer to what you just typed is not. `usage_percent` (90) is the use of the 5-hour or 7-day window from which you are told, once per window. `hide_text = true` leaves only who and what kind in the text. "Send a test" in the dialog shows what arrives.
+
+```toml
+[notifications]
+sound = true
+message = true
+turn_seconds = 60
+```
+
+The table is read from your personal `~/.config/dwa/config.toml` only, for every project; in a project's file it is ignored and `dwa config check` says so.
+
 ## Roles and what a session can use
 
 A dwa session does not load your own Claude Code setup. Your plugins, MCP servers and claude.ai connectors, personal skills, commands and agents, your settings (hooks, permission rules, status line) and your personal `CLAUDE.md` stay out, and so does Claude Code's per-project memory unless a role turns it on. The project's own Claude files are always loaded: `CLAUDE.md`, `.claude/settings.json`, `.claude/skills` and the servers in `.mcp.json`. Everything else a session gets is written down in the dwa configuration, so the setup is the same for everyone who clones the project.

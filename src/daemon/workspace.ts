@@ -36,6 +36,19 @@ import {
   ROLE_AUTHOR_ROLE,
 } from "../shared/constants.ts";
 import type { CostRow } from "../shared/cost.ts";
+import {
+  NOTIFY_CHANNELS,
+  NOTIFY_KINDS,
+  type NotificationSettings,
+  type NotifyEvent,
+  notifyKeys,
+  notifySettings,
+  TURN_SECONDS_RANGE,
+  type TurnStart,
+  turnTold,
+  USAGE_PERCENT_RANGE,
+  usageCrossed,
+} from "../shared/notify.ts";
 import { afterCall, type NudgeState, newTurn, nudgeText } from "../shared/nudge.ts";
 import { expandPath, projectConfigPath, userConfigPath } from "../shared/paths.ts";
 import type {
@@ -56,6 +69,7 @@ import type {
   LogoInfo,
   LogoRequest,
   LogoSettings,
+  NotificationsRequest,
   PopupKind,
   RefreshRequest,
   RefreshResult,
@@ -78,6 +92,7 @@ import {
   ownMain,
   saveLayout,
   saveMain,
+  saveNotifications,
   saveValues,
 } from "../shared/role-edit.ts";
 import {
@@ -177,6 +192,7 @@ import { reportSuffix } from "./delegation.ts";
 import { WorkspaceError } from "./errors.ts";
 import { Feed } from "./feed.ts";
 import { Messaging, USER, WORKSPACE } from "./messaging.ts";
+import { feedEvent } from "./notify.ts";
 import { MAX_REMINDERS, workflowRuns } from "./workflows.ts";
 
 export { WorkspaceError };
@@ -190,6 +206,17 @@ const META_COST_EPOCH = "cost_epoch";
 const META_COST_TOLD = "cost_limit_told";
 /** How long `[main] cost_limits` as read from the config are trusted. */
 const LIMITS_TTL_MS = 2000;
+/** The windows whose use was told about, by profile: `{ profile: { fiveHour, sevenDay } }`. */
+const META_USAGE_TOLD = "usage_told";
+/** A prompt that arrives this soon after the workspace typed one is the workspace's. */
+const TYPED_WINDOW_MS = 15_000;
+/** How a session says it ended when the user ended it, which is not a death. */
+const USER_ENDINGS: readonly string[] = ["prompt_input_exit", "logout", "clear"];
+const USAGE_WINDOWS = [
+  ["fiveHour", "5-hour"],
+  ["sevenDay", "7-day"],
+] as const;
+type UsageTold = Record<string, { fiveHour?: number; sevenDay?: number }>;
 /** How many of the agents that are done a state's tally names. */
 const TALLY_RECENT = 5;
 const META_SHELL_PANE = "shell_pane";
@@ -356,6 +383,11 @@ export interface WorkspaceDeps {
    */
   changed?: (reason: string) => void;
   /**
+   * Given what the user may be notified of (src/daemon/notify.ts). Called anywhere, also inside
+   * the tmux queue: it must return at once.
+   */
+  notify?: (event: NotifyEvent) => void;
+  /**
    * Called once the workspace has been stopped because the main session ended. The daemon
    * exits on it, as it does after `down`. It must return at once.
    */
@@ -444,7 +476,20 @@ export class Workspace {
   /** `[main] check_commands`: undefined until read, null when the config has none. */
   private checkCommands: string[] | null | undefined;
   /** `[main] cost_limits`, lowest first, and when they were read. */
-  private limits: { at: number; values: number[]; logo: LogoSettings } | null = null;
+  private limits: {
+    at: number;
+    values: number[];
+    logo: LogoSettings;
+    notify: NotificationSettings;
+  } | null = null;
+  /** The turn each session is in, from its prompt on; none for a turn that began without one. */
+  private readonly turns = new Map<string, TurnStart>();
+  /** When the workspace last gave a session something to work on, by session id. */
+  private readonly typedAt = new Map<string, number>();
+  /** How a session said it ended (`SessionEnd`), kept until its row is closed. */
+  private readonly endings = new Map<string, string>();
+  /** `META_USAGE_TOLD` as read from the store; undefined until then. */
+  private usageTold: UsageTold | undefined;
   /** The total spent, sampled over the last minute: how fast the workspace is spending. */
   private spending: RateSample[] = [];
   /** Tool names of MCP servers, by server definition; null when the server did not answer. */
@@ -492,7 +537,11 @@ export class Workspace {
     this.taskTimer = deps.taskTimer ?? ((callback, ms) => void setTimeout(callback, ms).unref());
     this.layoutTimer =
       deps.layoutTimer ?? ((callback, ms) => void setTimeout(callback, ms).unref());
-    this.feed = new Feed(deps.store, this.now, (kind) => this.changed(kind));
+    this.feed = new Feed(deps.store, this.now, (entry) => {
+      this.changed(entry.kind);
+      const event = feedEvent(entry);
+      if (event) this.tell(event);
+    });
     this.messaging = new Messaging({
       store: deps.store,
       run: deps.run,
@@ -505,6 +554,7 @@ export class Workspace {
       feed: this.feed,
       keyPrefix: deps.keyPrefix ?? DEFAULT_KEY_PREFIX,
       schedule: deps.schedule,
+      typed: (agentId) => void this.typedAt.set(agentId, this.now()),
     });
   }
 
@@ -525,6 +575,15 @@ export class Workspace {
     }
   }
 
+  /** Hands an event to the notifications; what becomes of it must never reach back in here. */
+  private tell(event: NotifyEvent): void {
+    try {
+      this.deps.notify?.(event);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
   private emit(event: AgentEvent): void {
     for (const listener of this.listeners) {
       try {
@@ -535,9 +594,22 @@ export class Workspace {
     }
   }
 
-  /** Records that a session is gone and lets everything that depended on it know. */
-  private markStopped(agentId: string): void {
+  /**
+   * Records that a session is gone and lets everything that depended on it know. `gone` is a
+   * session found to have ended that nobody here stopped: the user is told of it unless it was
+   * theirs to end (they left it, or it had reported and was only kept open).
+   */
+  private markStopped(agentId: string, how: "stopped" | "gone" = "stopped"): void {
     const name = this.deps.store.getAgentName(agentId);
+    if (how === "gone" && !USER_ENDINGS.includes(this.endings.get(agentId) ?? "")) {
+      const handover = this.deps.store.handover(agentId);
+      if (!handover || handover.finishedAt === null) {
+        this.tell({ kind: "agent_died", session: name ?? undefined, key: agentId });
+      }
+    }
+    this.turns.delete(agentId);
+    this.typedAt.delete(agentId);
+    this.endings.delete(agentId);
     this.deps.store.markStopped(agentId, this.now());
     this.feed.add({ kind: "lifecycle", agentId, agentName: name, title: "stopped" });
     this.telemetry.delete(agentId);
@@ -1597,6 +1669,12 @@ export class Workspace {
     } catch (error) {
       console.error(`could not report the lost task of ${row.name}:`, error);
     }
+    this.tell({
+      kind: "agent_died",
+      session: row.name,
+      text: `Its task could not be typed in (${failure})`,
+      key: row.id,
+    });
   }
 
   /** Applies a lifecycle event reported by a session's hook. Unknown or stopped agents are ignored. */
@@ -1632,12 +1710,16 @@ export class Workspace {
   }
 
   /** The limits and the logo's settings, read from the config files at most every two seconds. */
-  private async costConfig(now: number): Promise<{ values: number[]; logo: LogoSettings }> {
+  private async costConfig(
+    now: number,
+  ): Promise<{ values: number[]; logo: LogoSettings; notify: NotificationSettings }> {
     if (this.limits && now - this.limits.at < LIMITS_TTL_MS) return this.limits;
     let values: number[] = [];
     let logo: LogoSettings = DEFAULT_LOGO;
+    let notify = notifySettings(undefined);
     try {
       const config = await this.deps.loadConfig();
+      notify = notifySettings(config.notifications);
       values = sortedLimits(config.main.cost_limits);
       const [sweep, hot, blaze] = config.layout.logo_rates ?? DEFAULT_LOGO.rates;
       logo = {
@@ -1651,7 +1733,7 @@ export class Workspace {
     } catch {
       // A config that does not parse is reported by `config check`; there are no limits then.
     }
-    this.limits = { at: now, values, logo };
+    this.limits = { at: now, values, logo, notify };
     return this.limits;
   }
 
@@ -1707,6 +1789,129 @@ export class Workspace {
     const after = await this.logoInfo();
     this.changed("logo");
     return after;
+  }
+
+  /** Which notifications are sent and how, as the personal config says now. */
+  async notificationSettings(): Promise<NotificationSettings> {
+    this.limits = null;
+    return (await this.costConfig(this.now())).notify;
+  }
+
+  /**
+   * Changes them: `[notifications]` in the personal config, the only file read for it. What is
+   * not named stays as it is, a value that is the built-in one takes its key away, and `reset`
+   * takes them all away. No session is touched.
+   */
+  async setNotifications(request: NotificationsRequest): Promise<NotificationSettings> {
+    const before = await this.notificationSettings();
+    const after: NotificationSettings = request.reset
+      ? notifySettings(undefined)
+      : {
+          channels: { ...before.channels },
+          events: { ...before.events },
+          hideText: request.hideText ?? before.hideText,
+          turnSeconds: request.turnSeconds ?? before.turnSeconds,
+          usagePercent: request.usagePercent ?? before.usagePercent,
+        };
+    const switches = (
+      asked: unknown,
+      known: readonly { key: string }[],
+      into: Record<string, boolean>,
+    ) => {
+      if (asked === undefined) return;
+      if (typeof asked !== "object" || asked === null) {
+        throw new WorkspaceError("Give the switches as names with true or false.");
+      }
+      for (const [key, value] of Object.entries(asked)) {
+        if (!known.some((entry) => entry.key === key) || typeof value !== "boolean") {
+          throw new WorkspaceError(`"${key}" is not a notification switch with true or false.`);
+        }
+        into[key] = value;
+      }
+    };
+    if (!request.reset) {
+      switches(request.channels, NOTIFY_CHANNELS, after.channels);
+      switches(request.events, NOTIFY_KINDS, after.events);
+    }
+    const within = (value: unknown, [low, high]: readonly [number, number]) =>
+      typeof value === "number" && Number.isInteger(value) && value >= low && value <= high;
+    if (typeof after.hideText !== "boolean") {
+      throw new WorkspaceError("Say whether the text is hidden.");
+    }
+    if (!within(after.turnSeconds, TURN_SECONDS_RANGE)) {
+      throw new WorkspaceError(
+        `Give the length of a turn in whole seconds, ${TURN_SECONDS_RANGE[0]} to ${TURN_SECONDS_RANGE[1]}.`,
+      );
+    }
+    if (!within(after.usagePercent, USAGE_PERCENT_RANGE)) {
+      throw new WorkspaceError(
+        `Give the usage in whole percent, ${USAGE_PERCENT_RANGE[0]} to ${USAGE_PERCENT_RANGE[1]}.`,
+      );
+    }
+    saveNotifications(
+      notifyKeys(after),
+      "notification settings",
+      this.roleContext(),
+      new Date(this.now()),
+    );
+    const saved = await this.notificationSettings();
+    this.changed("notifications");
+    return saved;
+  }
+
+  /**
+   * Tells of a turn's end. An agent's is told as it is (a switch that is off by default); the
+   * main session's only when the user did not start the turn or it was a long one, since a
+   * short answer to a prompt just typed is being watched.
+   */
+  private async tellTurn(
+    row: AgentRow,
+    start: TurnStart | undefined,
+    text: string | undefined,
+    now: number,
+  ): Promise<void> {
+    if (row.kind !== "main") {
+      this.tell({ kind: "agent_turn", session: row.name, text, key: row.id });
+      return;
+    }
+    const { turnSeconds } = (await this.costConfig(now)).notify;
+    if (turnTold(start, now, turnSeconds)) {
+      this.tell({ kind: "main_turn", session: row.name, text, key: row.id });
+    }
+  }
+
+  /**
+   * Says in the feed, once per window, that the use of a profile's 5-hour or 7-day window has
+   * reached the percentage the user set. The notification follows from the item.
+   */
+  private async tellUsage(profile: string): Promise<void> {
+    const threshold = (await this.costConfig(this.now())).notify.usagePercent;
+    // No waiting from here on, so two reports cannot both find the window untold.
+    const { store } = this.deps;
+    this.usageTold ??= parseJson<UsageTold>(store.getMeta(META_USAGE_TOLD)) ?? {};
+    const usage = this.usage.get(profile);
+    const told = { ...this.usageTold[profile] };
+    let changed = false;
+    for (const [key, label] of USAGE_WINDOWS) {
+      const limit = usage?.[key];
+      if (!limit) continue;
+      const result = usageCrossed(limit, threshold, told[key]);
+      if (result.told !== told[key]) {
+        changed = true;
+        if (result.told === undefined) delete told[key];
+        else told[key] = result.told;
+      }
+      if (!result.tell) continue;
+      const percent = Math.round(limit.usedPercent);
+      this.feed.add({
+        kind: "lifecycle",
+        title: `${label} usage at ${percent}% (profile ${profile})`,
+        data: { usageWindow: key, percent, profile },
+      });
+    }
+    if (!changed) return;
+    this.usageTold = { ...this.usageTold, [profile]: told };
+    store.setMeta(META_USAGE_TOLD, JSON.stringify(this.usageTold));
   }
 
   /** The limits on what is spent and whether the project's config sets them. */
@@ -1906,8 +2111,33 @@ export class Workspace {
         this.changed("activity");
       }
       if (change.activity !== row.activity) this.activityMoved(row, change.activity);
+      if (change.activity === "needs_user" && row.activity !== "needs_user") {
+        this.tell({
+          kind: "input_needed",
+          session: row.name,
+          text: change.detail ?? undefined,
+          key: row.id,
+        });
+      }
     }
-    if (request.event === "UserPromptSubmit") store.setHadTurn(row.id, true);
+    if (request.event === "StopFailure") {
+      this.turns.delete(row.id);
+      this.tell({
+        kind: "turn_failed",
+        session: row.name,
+        text: change?.detail ?? undefined,
+        key: row.id,
+      });
+    }
+    if (request.event === "SessionEnd" && typeof input.reason === "string") {
+      this.endings.set(row.id, input.reason);
+    }
+    if (request.event === "UserPromptSubmit") {
+      store.setHadTurn(row.id, true);
+      const typed = now - (this.typedAt.get(row.id) ?? Number.NEGATIVE_INFINITY) < TYPED_WINDOW_MS;
+      this.typedAt.delete(row.id);
+      this.turns.set(row.id, { at: now, typed });
+    }
     if (request.event === "SessionStart") {
       // Sent only now: before, the mailbox of the process that was replaced would take it.
       const note = this.notes.get(row.id);
@@ -1938,6 +2168,9 @@ export class Workspace {
         });
       }
       this.emit({ type: "turn_ended", agentId: row.id });
+      const start = this.turns.get(row.id);
+      this.turns.delete(row.id);
+      void this.tellTurn(row, start, snippet(reply) ?? undefined, now);
     }
     if (request.event === "PreToolUse" && typeof input.tool_name === "string") {
       const blocks = parseJson<string[]>(store.getBlocked(row.id)) ?? [];
@@ -2042,6 +2275,9 @@ export class Workspace {
         fiveHour: fresherLimit(known?.fiveHour ?? null, telemetry.fiveHour),
         sevenDay: fresherLimit(known?.sevenDay ?? null, telemetry.sevenDay),
       });
+      void this.tellUsage(row.profile).catch((error) =>
+        console.error("could not check the usage:", error),
+      );
     }
     // Kept with the row, so what a session spent is known after it has ended.
     if (telemetry?.costUsd != null) {
@@ -2106,7 +2342,11 @@ export class Workspace {
         if (row.kind === "main" && pane?.dead && row.activity !== "starting") {
           this.mainExited = true;
         }
-        this.markStopped(row.id);
+        // With the server gone every session is: that is the workspace ending, not a death.
+        this.markStopped(
+          row.id,
+          up && (row.kind === "agent" || !this.mainExited) ? "gone" : "stopped",
+        );
         continue;
       }
       const spawner = store.handover(row.id)?.spawnedBy;

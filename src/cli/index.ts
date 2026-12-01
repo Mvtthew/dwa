@@ -397,6 +397,7 @@ async function main(argv: string[]): Promise<number> {
         "questions",
         "ended",
         "logo",
+        "settings",
         "menu",
       ] as const;
       const known = kinds.find((entry) => entry === kind);

@@ -383,7 +383,14 @@ export class Workflows {
     store.finishWorkflowRun(runId, "cancelled", now);
     for (const step of running) if (step.agentId) this.stopAgent(step.agentId);
     this.release(runId);
-    return this.status(runId);
+    const status = this.status(runId);
+    // No report goes anywhere for a cancelled run; the feed still says how it ended.
+    this.deps.workspace.feed.add({
+      kind: "step",
+      title: `${status.name} #${runId} cancelled`,
+      data: { runId, state: "cancelled" },
+    });
+    return status;
   }
 
   /** A run's own copy of its definition as TOML, with a header that explains editing. */

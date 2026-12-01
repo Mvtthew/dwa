@@ -14,6 +14,8 @@ import {
   type FixDecision,
   type LeaderRequest,
   type LogoRequest,
+  type NotificationsInfo,
+  type NotificationsRequest,
   POPUP_KINDS,
   type RefreshRequest,
   type RestartWhen,
@@ -25,6 +27,7 @@ import { noticeWorkflowEdits } from "../shared/workflow-edit.ts";
 import { TmuxError } from "../tmux/driver.ts";
 import type { Delegation } from "./delegation.ts";
 import { USER } from "./messaging.ts";
+import type { Notifier } from "./notify.ts";
 import type { RoleAuthor } from "./role-author.ts";
 import type { Selfheal } from "./selfheal.ts";
 import type { Workflows } from "./workflows.ts";
@@ -37,6 +40,8 @@ export interface ServerOptions {
   delegation: Delegation;
   roleAuthor: RoleAuthor;
   selfheal: Selfheal;
+  /** Sends the workspace's own notifications; the settings ask it what this machine can use. */
+  notifier: Notifier;
   /** Called after `/down` has answered, to stop the daemon process. */
   onShutdown: () => void;
 }
@@ -75,7 +80,7 @@ function sender(value: unknown): string {
 
 /** The daemon's local API on a Unix socket. The CLI and the UI panes are its clients. */
 export function startServer(options: ServerOptions) {
-  const { workspace, workflows, delegation, roleAuthor, selfheal } = options;
+  const { workspace, workflows, delegation, roleAuthor, selfheal, notifier } = options;
   const { messaging } = workspace;
 
   const route = async (request: Request): Promise<Response> => {
@@ -206,6 +211,18 @@ export function startServer(options: ServerOptions) {
         return json(await workspace.costLimitsInfo());
       case "POST /costs/limits":
         return json(await workspace.setCostLimits(await body<CostLimitsRequest>(request)));
+      case "GET /notifications":
+        return json({
+          ...(await workspace.notificationSettings()),
+          unavailable: notifier.unavailable(),
+        } satisfies NotificationsInfo);
+      case "POST /notifications":
+        return json({
+          ...(await workspace.setNotifications(await body<NotificationsRequest>(request))),
+          unavailable: notifier.unavailable(),
+        } satisfies NotificationsInfo);
+      case "POST /notifications/test":
+        return json(await notifier.test());
       case "GET /logo":
         return json(await workspace.logoInfo());
       case "POST /logo":

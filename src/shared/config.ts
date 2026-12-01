@@ -12,6 +12,13 @@ import {
   refuseBothToolLists,
 } from "./capabilities.ts";
 import { APP_NAME, CLAUDE_COMMAND_ENV, DEFAULT_CLAUDE_COMMAND } from "./constants.ts";
+import {
+  NOTIFY_CHANNELS,
+  NOTIFY_KINDS,
+  type NotificationsTable,
+  TURN_SECONDS_RANGE,
+  USAGE_PERCENT_RANGE,
+} from "./notify.ts";
 import { expandPath, projectConfigPath, userConfigPath } from "./paths.ts";
 
 export { ConfigError, EffortSchema, ModelSchema };
@@ -101,6 +108,25 @@ const MonitorSchema = z.strictObject({
   command: z.string().min(1).optional(),
 });
 
+/**
+ * Which of the workspace's own notifications are sent and how (src/shared/notify.ts): a switch
+ * per channel and per event, and two numbers. A key that is absent means the default. Only the
+ * personal config is read for it: how one is told is the user's, not the project's.
+ */
+const NotificationsSchema = z.strictObject({
+  ...Object.fromEntries(
+    [...NOTIFY_CHANNELS, ...NOTIFY_KINDS].map(({ key }) => [key, z.boolean().optional()]),
+  ),
+  hide_text: z.boolean().optional(),
+  turn_seconds: z.number().int().min(TURN_SECONDS_RANGE[0]).max(TURN_SECONDS_RANGE[1]).optional(),
+  usage_percent: z
+    .number()
+    .int()
+    .min(USAGE_PERCENT_RANGE[0])
+    .max(USAGE_PERCENT_RANGE[1])
+    .optional(),
+});
+
 /** An MCP server roles can list by name. The fields are those of Claude Code's MCP config. */
 const McpServerSchema = z.union([
   z.strictObject({
@@ -186,10 +212,13 @@ const ConfigSchema = z.strictObject({
     .default({}),
   plugins: catalogue(PluginSchema).default({}),
   monitor: MonitorSchema.optional(),
+  notifications: NotificationsSchema.optional(),
 });
 
 export type Profile = z.infer<typeof ProfileSchema>;
-export type Config = z.infer<typeof ConfigSchema> & {
+export type Config = Omit<z.infer<typeof ConfigSchema>, "notifications"> & {
+  /** `[notifications]` of the personal config; the schema's keys are made from the lists. */
+  notifications?: NotificationsTable;
   /**
    * `[defaults]` of the personal config alone, kept when the two files are merged so a value
    * can be traced to the file it is written in. Not a key of either file.
@@ -199,6 +228,8 @@ export type Config = z.infer<typeof ConfigSchema> & {
   projectDefaults?: Capabilities;
   /** The project's config has a `[monitor] command`, which is not used. Not a key of either file. */
   projectMonitor?: true;
+  /** The project's config has a `[notifications]` table, which is not used. Not a key of either file. */
+  projectNotifications?: true;
 };
 export type AgentConfig = z.infer<typeof AgentSchema>;
 export type LayoutConfig = z.infer<typeof LayoutSchema>;
@@ -254,7 +285,7 @@ export function parseConfig(text: string, source: string, base?: string): Config
 /**
  * Project settings override personal ones. Profiles, keys, layout and the two catalogues are
  * merged entry by entry; the list of agents to start is the project's when it has one, otherwise
- * the personal one. `[monitor]` is the personal file's alone.
+ * the personal one. `[monitor]` and `[notifications]` are the personal file's alone.
  */
 export function mergeConfig(user: Config, project: Config): Config {
   return {
@@ -274,6 +305,9 @@ export function mergeConfig(user: Config, project: Config): Config {
     // The personal file's alone: see `MonitorSchema`.
     ...(user.monitor ? { monitor: user.monitor } : {}),
     ...(project.monitor?.command !== undefined ? { projectMonitor: true as const } : {}),
+    // The personal file's alone as well: see `NotificationsSchema`.
+    ...(user.notifications ? { notifications: user.notifications as NotificationsTable } : {}),
+    ...(project.notifications !== undefined ? { projectNotifications: true as const } : {}),
   };
 }
 

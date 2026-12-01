@@ -5,6 +5,7 @@ import { claudeProvider } from "../src/providers/claude/launch.ts";
 import { BUILTIN_SKILLS, DEFAULT_TOOLS } from "../src/shared/capabilities.ts";
 import type { Config } from "../src/shared/config.ts";
 import { APP_NAME } from "../src/shared/constants.ts";
+import type { NotifyEvent } from "../src/shared/notify.ts";
 import { WORKSPACE_WINDOW } from "../src/tmux/layout.ts";
 import { FakeTmux } from "./fake-tmux.ts";
 import { testRoleFiles } from "./role-files.ts";
@@ -46,6 +47,8 @@ let commands: string[];
 let changes: string[];
 /** How often the workspace said it had stopped because the main session ended. */
 let mainExits: number;
+/** What the workspace handed to the notifications. */
+let told: NotifyEvent[];
 
 /** The size of a pane's cell in the layout last applied, as "WxH"; null when it has none. */
 function cell(pane: string): string | null {
@@ -87,6 +90,7 @@ beforeEach(() => {
   commands = [];
   changes = [];
   mainExits = 0;
+  told = [];
   store = new Store(":memory:");
   let id = 0;
   workspace = new Workspace({
@@ -115,6 +119,7 @@ beforeEach(() => {
     newId: () => `id-${++id}`,
     now: () => 1000 + id,
     changed: (reason) => changes.push(reason),
+    notify: (event) => told.push(event),
     onMainExit: () => mainExits++,
   });
 });
@@ -1765,6 +1770,107 @@ describe("live state", () => {
     expect(await activity()).toEqual(["error", "Login expired"]);
 
     expect(store.recentEvents(2).map((event) => event.event)).toEqual(["StopFailure", "Stop"]);
+  });
+
+  test("a session that waits for the user or whose turn failed is told of once", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "dev" });
+    const send = (event: string, input: unknown = {}) =>
+      workspace.hook({ agentId: agent.id, event, input });
+    send("UserPromptSubmit");
+    send("PermissionRequest", { tool_name: "Bash" });
+    // The prompt's own notification follows the request and is not a second event.
+    send("Notification", { notification_type: "permission_prompt" });
+    send("PostToolUse", { tool_name: "Bash" });
+    send("StopFailure", { error: "Login expired" });
+    expect(told).toEqual([
+      { kind: "input_needed", session: "dev", text: "permission: Bash", key: agent.id },
+      { kind: "turn_failed", session: "dev", text: "Login expired", key: agent.id },
+    ]);
+  });
+
+  test("the main session's turn end is told when the user did not start the turn", async () => {
+    const state = await workspace.up();
+    const main = state.main?.id ?? "";
+    const send = (event: string, input: unknown = {}) =>
+      workspace.hook({ agentId: main, event, input });
+    const turns = async () => {
+      await Bun.sleep(0);
+      return told.filter((event) => event.kind === "main_turn").length;
+    };
+    // A short turn the user typed is being watched.
+    send("UserPromptSubmit");
+    send("Stop", { last_assistant_message: "Done." });
+    expect(await turns()).toBe(0);
+    // No prompt: something woke the session.
+    send("Stop", { last_assistant_message: "The agent reported." });
+    expect(await turns()).toBe(1);
+    expect(told.at(-1)).toEqual({
+      kind: "main_turn",
+      session: "main",
+      text: "The agent reported.",
+      key: main,
+    });
+    // A prompt the workspace typed is not the user's.
+    await workspace.messaging.prompt(
+      { id: main, name: "main", paneId: state.main?.paneId ?? "" },
+      "go",
+    );
+    send("UserPromptSubmit");
+    send("Stop", { last_assistant_message: "Went." });
+    expect(await turns()).toBe(2);
+    // With no length to wait for, every turn is told.
+    config.notifications = { turn_seconds: 0 };
+    await workspace.notificationSettings();
+    send("UserPromptSubmit");
+    send("Stop", { last_assistant_message: "Again." });
+    expect(await turns()).toBe(3);
+    // An agent's turn end is an event of its own, for a switch that is off unless set.
+    const agent = await workspace.spawn({ name: "dev" });
+    workspace.hook({ agentId: agent.id, event: "Stop", input: {} });
+    await Bun.sleep(0);
+    expect(told.at(-1)?.kind).toBe("agent_turn");
+  });
+
+  test("an agent found gone is told of, one that was stopped or left is not", async () => {
+    await workspace.up();
+    const died = await workspace.spawn({ name: "died" });
+    const left = await workspace.spawn({ name: "left" });
+    const stopped = await workspace.spawn({ name: "stopped" });
+    await workspace.stop("stopped");
+    workspace.hook({
+      agentId: left.id,
+      event: "SessionEnd",
+      input: { reason: "prompt_input_exit" },
+    });
+    for (const agent of [died, left]) {
+      const pane = tmux.panes.get(agent.paneId);
+      if (pane) pane.dead = true;
+    }
+    await workspace.state();
+    expect(told.filter((event) => event.kind === "agent_died")).toEqual([
+      { kind: "agent_died", session: "died", key: died.id },
+    ]);
+    expect(stopped.id).not.toBe(died.id);
+  });
+
+  test("the use of a window is said once it reaches the percentage, once per window", async () => {
+    await workspace.up();
+    const report = (percent: number, resetsAt: number) => {
+      workspace.statusline({
+        agentId: "id-1",
+        data: { rate_limits: { five_hour: { used_percentage: percent, resets_at: resetsAt } } },
+      });
+      return Bun.sleep(0);
+    };
+    const near = () => told.filter((event) => event.kind === "usage_near");
+    await report(80, 5000);
+    expect(near()).toHaveLength(0);
+    await report(91, 5000);
+    await report(95, 5000);
+    expect(near()).toEqual([{ kind: "usage_near", text: "5-hour usage at 91% (profile me)" }]);
+    await report(92, 90000);
+    expect(near()).toHaveLength(2);
   });
 
   test("events for unknown or stopped agents are ignored", async () => {

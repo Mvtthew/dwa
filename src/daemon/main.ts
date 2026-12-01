@@ -1,14 +1,16 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { claudeProvider } from "../providers/claude/launch.ts";
 import { loadConfig } from "../shared/config.ts";
 import { cleanEnv } from "../shared/env.ts";
+import { notifySettings } from "../shared/notify.ts";
 import { daemonSocketPath, runDir, socketDir, tmuxSocketName } from "../shared/paths.ts";
 import { buildTmuxConf } from "../tmux/conf.ts";
 import { createTmux } from "../tmux/driver.ts";
 import { Store } from "./db.ts";
 import { Delegation } from "./delegation.ts";
 import { Monitor } from "./monitor.ts";
+import { Notifier } from "./notify.ts";
 import { RoleAuthor } from "./role-author.ts";
 import { Selfheal } from "./selfheal.ts";
 import { startServer } from "./server.ts";
@@ -95,10 +97,19 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
     env: { ...env, DWA_PROJECT: projectRoot, DWA_SOCKET: socketPath },
   });
 
+  const tmux = createTmux({ socketName: tmuxSocketName(projectRoot), confPath, env });
+  // The personal config's `[notifications]`, read at every round for the same reason.
+  const notifier = new Notifier({
+    settings: async () => notifySettings((await loadConfig(projectRoot, env)).notifications),
+    project: basename(projectRoot),
+    env,
+    tmux,
+  });
+
   const store = new Store(join(run, "dwa.sqlite"));
   const workspace = new Workspace({
     store,
-    run: createTmux({ socketName: tmuxSocketName(projectRoot), confPath, env }),
+    run: tmux,
     provider: claudeProvider,
     projectRoot,
     socketPath,
@@ -108,6 +119,7 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
     loadConfig: () => loadConfig(projectRoot, env),
     env,
     changed: (reason) => monitor.poke(reason),
+    notify: (event) => notifier.notify(event),
     // Not at once: the request that found the main session gone is answered first.
     onMainExit: () => setTimeout(() => shutdown(), 50),
   });
@@ -147,6 +159,7 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
     delegation,
     roleAuthor,
     selfheal,
+    notifier,
     onShutdown: shutdown,
   });
   // Runs that were in progress when the daemon last stopped carry on.

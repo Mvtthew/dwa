@@ -18,6 +18,7 @@ import { fixesScreen, reportScreen } from "./fix-screens.ts";
 import { ago, spent } from "./model.ts";
 import { type RoleStore, rolesScreen } from "./role-screens.ts";
 import { openRun } from "./run-screens.ts";
+import { settingsScreen } from "./settings-screens.ts";
 import { leaderScreen, limitsScreen, toolsScreen } from "./tool-screens.ts";
 import type { Row, Screen } from "./wizard.ts";
 import { type DesignDeps, designListScreen, newWorkflowScreen } from "./workflow-screens.ts";
@@ -556,6 +557,12 @@ export async function menuScreen(
       label: "Cost limits…",
       hint: "amounts at which you are warned about what was spent",
       run: async () => ({ to: await limitsScreen(api) }),
+    },
+    {
+      kind: "button",
+      label: `${APP_NAME} settings…`,
+      hint: "notifications, and the way to the other settings",
+      run: () => ({ to: settingsScreen(api) }),
     },
     {
       kind: "button",

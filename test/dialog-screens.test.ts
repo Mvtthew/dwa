@@ -2,7 +2,10 @@
 // buttons ask for. The form engine itself is tested in wizard-check.test.ts.
 import { describe, expect, test } from "bun:test";
 import type { History } from "../src/shared/history.ts";
+import { notifySettings } from "../src/shared/notify.ts";
 import type {
+  NotificationsInfo,
+  NotificationsRequest,
   ToolsInfo,
   ToolsSaveRequest,
   ToolsSaveResult,
@@ -11,6 +14,7 @@ import type {
 import type { RoleChanges, RoleFields, RoleRef } from "../src/shared/role-edit.ts";
 import { toolView } from "../src/shared/tools.ts";
 import { type RoleStore, roleScreen, rolesScreen } from "../src/ui/role-screens.ts";
+import { notificationsScreen, settingsScreen } from "../src/ui/settings-screens.ts";
 import { toolsPickScreen, toolsScreen } from "../src/ui/tool-screens.ts";
 import { OFF, ON, type Outcome, type Row, type Screen, type Values } from "../src/ui/wizard.ts";
 import type { WizardApi } from "../src/ui/wizards.ts";
@@ -754,5 +758,102 @@ describe("the role settings", () => {
     const quiet = twoPlaces();
     const plain = await press(roleScreen(api, quiet.store, "reviewer"), "Delete");
     expect(lines(plain)).toBe("The file is removed. Its versions stay in the history folder.");
+  });
+});
+
+describe("the settings of the workspace", () => {
+  const settings = (): NotificationsInfo => ({ ...notifySettings(undefined), unavailable: {} });
+
+  test("the hub leads to the notifications and the other settings", () => {
+    const { api } = fakeApi({});
+    const screen = settingsScreen(api);
+    expect(screen.title).toBe("dwa settings");
+    expect(labels(screen, "button")).toEqual([
+      "Notifications…",
+      "Leader mode…",
+      "Cost limits…",
+      "Logo effects…",
+      "Close",
+    ]);
+  });
+
+  test("a switch is saved as it is flipped, with the others as they stand", async () => {
+    let saved = settings();
+    const { api, calls } = fakeApi({
+      "/notifications": (body) => {
+        const request = body as NotificationsRequest;
+        saved = {
+          ...saved,
+          channels: { ...saved.channels, ...request.channels },
+          events: { ...saved.events, ...request.events },
+          hideText: request.hideText ?? saved.hideText,
+        };
+        return saved;
+      },
+    });
+    const screen = await notificationsScreen(api);
+    expect(text(screen)).toEqual(
+      expect.arrayContaining(["DELIVERY", "NEEDS YOU", "WORK ENDED", "PROBLEMS"]),
+    );
+    expect(screen.values?.["channel:banner"]).toBe(ON);
+    expect(screen.values?.["event:message"]).toBe(OFF);
+    expect([screen.values?.turn_seconds, screen.values?.usage_percent]).toEqual(["30", "90"]);
+
+    const check = screen.rows.find(
+      (row): row is Extract<Row, { kind: "check" }> =>
+        row.kind === "check" && row.key === "event:message",
+    );
+    const outcome = await check?.changed?.({ ...screen.values, "event:message": ON });
+    const request = calls.at(-1)?.body as NotificationsRequest;
+    expect(request.events?.message).toBe(true);
+    expect(request.events?.question).toBe(true);
+    expect(request.channels?.banner).toBe(true);
+    // The redraw names no values, so what was typed into the numbers stays.
+    expect(outcome && "replace" in outcome ? outcome.replace.values : null).toEqual({});
+  });
+
+  test("a channel this machine cannot use is shown and not switched", async () => {
+    const { api } = fakeApi({
+      "/notifications": () => ({
+        ...settings(),
+        unavailable: { banner: "macOS only", terminal_notifier: "not installed" },
+      }),
+    });
+    const screen = await notificationsScreen(api);
+    const row = (key: string) =>
+      screen.rows.find(
+        (entry): entry is Extract<Row, { kind: "check" }> =>
+          entry.kind === "check" && entry.key === key,
+      );
+    expect(row("channel:banner")?.fixed).toBe("macOS only");
+    // The banner stands in for a terminal-notifier that is missing, so it can still be chosen.
+    expect(row("channel:terminal_notifier")?.fixed).toBeUndefined();
+    expect(row("channel:terminal_notifier")?.hint).toBe("not installed");
+    expect(row("channel:terminal")?.fixed).toBeUndefined();
+  });
+
+  test("the numbers are saved together and refused when they are none", async () => {
+    const { api, calls } = fakeApi({ "/notifications": () => settings() });
+    const screen = await notificationsScreen(api);
+    await press(screen, "Save the numbers", { turn_seconds: "45", usage_percent: "80" });
+    expect(calls.at(-1)?.body).toEqual({ turnSeconds: 45, usagePercent: 80 });
+    expect(
+      button(screen, "Save the numbers").run({ ...screen.values, usage_percent: "200" }),
+    ).rejects.toThrow("50 to 100");
+  });
+
+  test("a test says what was sent and what failed", async () => {
+    const { api } = fakeApi({
+      "/notifications": () => settings(),
+      "/notifications/test": () => ({
+        sent: ["banner"],
+        failed: [{ channel: "terminal", error: "no terminal is attached" }],
+      }),
+    });
+    const after = await press(await notificationsScreen(api), "Send a test");
+    expect(text(after).join("\n")).toContain("Sent: System banner.");
+    expect(text(after).join("\n")).toContain(
+      "Failed: Through the terminal: no terminal is attached",
+    );
   });
 });

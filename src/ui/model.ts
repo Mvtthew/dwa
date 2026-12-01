@@ -1,6 +1,6 @@
 // Pure functions that turn workspace state into what the panes show. No terminal code here,
 // so everything is unit-tested without a renderer.
-import { DEFAULT_KEY_PREFIX } from "../shared/constants.ts";
+import { APP_NAME, DEFAULT_KEY_PREFIX } from "../shared/constants.ts";
 import { contextText } from "../shared/context.ts";
 import type {
   AgentActivity,
@@ -823,7 +823,7 @@ export type TopbarAction =
   | { menu: ShortcutCategory }
   | { toggle: "shell" | "feed" }
   | { workspace: "detach" | "stop" }
-  | { popup: "questions" | "messages" | "fixes" | "limits"; subject?: string };
+  | { popup: "questions" | "messages" | "fixes" | "limits" | "settings"; subject?: string };
 
 export interface TopbarSegment {
   text: string;
@@ -841,7 +841,7 @@ export interface TopbarSegment {
  * The top bar, left to right: the shortcut categories (each opens its dropdown), the pane
  * toggles, the button for reporting a problem, what was spent (it opens the limits on that),
  * what waits for the user (proposed fixes, open
- * questions, unread messages). At the right edge are the buttons that leave the workspace
+ * questions, unread messages), and last the settings, which give way first in a narrow window. At the right edge are the buttons that leave the workspace
  * (detach, and stop, which asks first), and before them the keys, each when there is room.
  * Segments that do not fit are left out from the right.
  */
@@ -882,6 +882,8 @@ export function topbarModel(state: WorkspaceState | null, width: number): Topbar
     });
   }
   if (messages > 0) parts.push({ text: ` ✉ ${messages} `, action: { popup: "messages" } });
+  separator();
+  parts.push({ text: ` ${APP_NAME} settings `, action: { popup: "settings" } });
 
   const segments: TopbarSegment[] = [];
   let x = 0;

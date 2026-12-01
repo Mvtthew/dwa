@@ -1,6 +1,7 @@
 /** Types shared by the daemon, the CLI and the UI panes. */
 
 import type { Capabilities } from "./capabilities.ts";
+import type { NotificationSettings, NotifyChannel, NotifyKind } from "./notify.ts";
 import type { FileTarget } from "./role-edit.ts";
 import type { SessionSummary } from "./roles.ts";
 import type { ToolChange, ToolView } from "./tools.ts";
@@ -207,6 +208,28 @@ export interface LogoInfo extends LogoSettings {
 }
 
 export type LogoRequest = Partial<LogoSettings>;
+
+/** Which notifications are sent and how, with the channels this machine cannot use. */
+export interface NotificationsInfo extends NotificationSettings {
+  /** Why, for each channel that cannot be used here. */
+  unavailable: Partial<Record<NotifyChannel, string>>;
+}
+
+/** What to change; anything not named stays. `reset` puts everything back to the built-in. */
+export interface NotificationsRequest {
+  channels?: Partial<Record<NotifyChannel, boolean>>;
+  events?: Partial<Record<NotifyKind, boolean>>;
+  hideText?: boolean;
+  turnSeconds?: number;
+  usagePercent?: number;
+  reset?: true;
+}
+
+/** How a notification went, channel by channel. */
+export interface NotificationsTestResult {
+  sent: NotifyChannel[];
+  failed: { channel: NotifyChannel; error: string }[];
+}
 
 export interface CostLimitsRequest {
   /** Dollars; an empty list takes the limits away. */
@@ -493,7 +516,9 @@ export type WizardKind =
   /** The report of an agent that has ended, from the history pane. */
   | "ended"
   /** When the logo moves. */
-  | "logo";
+  | "logo"
+  /** The settings of the workspace itself: notifications, and the way to the others. */
+  | "settings";
 
 /** Everything the daemon can show in a popup: the wizards and the command menu. */
 export type PopupKind = WizardKind | "palette";
@@ -512,6 +537,7 @@ export const POPUP_KINDS: readonly PopupKind[] = [
   "questions",
   "ended",
   "logo",
+  "settings",
   "palette",
 ];
 

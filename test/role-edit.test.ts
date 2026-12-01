@@ -15,11 +15,13 @@ import {
   noticeEdits,
   originTarget,
   ownLayout,
+  ownNotifications,
   renameRole,
   roleHistory,
   roleTemplate,
   roleUsers,
   saveLayout,
+  saveNotifications,
   saveRoleText,
   saveValues,
   scopeWarnings,
@@ -89,6 +91,36 @@ describe("saveValues", () => {
     expect(() => saveValues({ kind: "defaults" }, { prompt: "x" }, "x", ctx)).toThrow(
       "cannot hold",
     );
+  });
+
+  test("writes [notifications] into the personal config in place and removes what is the default", () => {
+    const personal = join(dir, "home", "dwa", "config.toml");
+    const written = `# My own settings.
+default_profile = "me"
+
+[profiles.me]
+command = "claude"
+`;
+    mkdirSync(join(dir, "home", "dwa"), { recursive: true });
+    writeFileSync(personal, written);
+    const text = () => readFileSync(personal, "utf8");
+    expect(ownNotifications(ctx)).toEqual({});
+
+    // A null for a key that is not there is not a change.
+    saveNotifications({ sound: true, question: false, banner: null }, "notification settings", ctx);
+    expect(ownNotifications(ctx)).toEqual({ sound: true, question: false });
+    expect(text()).toStartWith(written);
+    expect(text()).toContain("[notifications]");
+
+    saveNotifications({ sound: null, usage_percent: 80 }, "notification settings", ctx);
+    expect(ownNotifications(ctx)).toEqual({ question: false, usage_percent: 80 });
+
+    // What is no valid table is not written.
+    const before = text();
+    expect(() => saveNotifications({ usage_percent: 10 }, "notification settings", ctx)).toThrow();
+    expect(text()).toBe(before);
+    // The project's file is never the one written.
+    expect(configText()).not.toContain("[notifications]");
   });
 
   test("writes into [layout] of a config in place, removes with null, and refuses rates that are no rates", () => {

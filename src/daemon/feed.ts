@@ -62,8 +62,8 @@ export class Feed {
   constructor(
     private readonly store: Store,
     private readonly now: () => number,
-    /** Told of every item written, by its kind. It must return at once and never throw. */
-    private readonly added?: (kind: FeedKind) => void,
+    /** Told of every item written. It must return at once and never throw. */
+    private readonly added?: (entry: FeedEntry) => void,
   ) {}
 
   /** The id of the new item, or null when it could not be written. */
@@ -71,6 +71,7 @@ export class Feed {
     try {
       const body = (entry.body ?? "").slice(0, MAX_FEED_BODY);
       const title = entry.title ?? snippet(body) ?? entry.kind;
+      const line = snippet(title) ?? entry.kind;
       const id = this.store.addFeed({
         at: this.now(),
         kind: entry.kind,
@@ -78,11 +79,11 @@ export class Feed {
         agentName: entry.agentName ?? null,
         refId: entry.refId ?? null,
         refName: entry.refName ?? null,
-        title: snippet(title) ?? entry.kind,
+        title: line,
         body,
         data: entry.data ? JSON.stringify(entry.data) : null,
       });
-      this.added?.(entry.kind);
+      this.added?.({ ...entry, title: line, body });
       return id;
     } catch (error) {
       console.error("could not record a feed item:", error);

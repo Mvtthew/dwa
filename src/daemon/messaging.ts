@@ -33,6 +33,11 @@ export interface MessagingDeps {
   keyPrefix: string;
   /** Replaced in tests to run the paste fallback at once (or never). */
   schedule?: (callback: () => void, ms: number) => void;
+  /**
+   * Told when a session is given something to work on that the user did not type: a prompt
+   * typed into its box or messages handed to its mailbox hook. It must return at once.
+   */
+  typed?: (agentId: string) => void;
 }
 
 type MailboxWaiter = (messages: string[]) => void;
@@ -188,7 +193,10 @@ export class Messaging {
    */
   waitMailbox(agentId: string, signal?: AbortSignal): Promise<string[]> {
     const ready = this.prompted(agentId) ? this.take(agentId) : [];
-    if (ready.length > 0) return Promise.resolve(ready);
+    if (ready.length > 0) {
+      this.deps.typed?.(agentId);
+      return Promise.resolve(ready);
+    }
     return new Promise((resolve) => {
       this.mailboxes.get(agentId)?.([]);
       this.mailboxes.set(agentId, resolve);
@@ -249,6 +257,7 @@ export class Messaging {
       const messages = this.take(agentId);
       if (messages.length === 0) return;
       this.mailboxes.delete(agentId);
+      this.deps.typed?.(agentId);
       waiter(messages);
       return;
     }
@@ -310,6 +319,7 @@ export class Messaging {
     const { run } = this.deps;
     const buffer = `dwa-${agent.id}`;
     try {
+      this.deps.typed?.(agent.id);
       const file = this.deps.writePaste(agent.id, text);
       await run(["load-buffer", "-b", buffer, file]);
       await run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", agent.paneId]);

@@ -490,3 +490,55 @@ The header, as started and with `CLAUDE_CODE_HIDE_CWD=1`:
 Not tested: the survey switch (it never came up to be switched off), `DEMO_VERSION` (it replaces the version text, it does not remove the row), the older name `DISABLE_BUG_COMMAND`, and what `IS_DEMO` changes later in a session.
 
 What dwa does with it: every session is started with `spinnerTipsEnabled: false` in its generated settings and with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, `DISABLE_FEEDBACK_COMMAND=1` and `CLAUDE_CODE_HIDE_CWD=1` in its environment (`QUIET_ENV` in `src/providers/claude/launch.ts`). A profile's `env` comes after them, so it can give one back. The header stays: dwa does not clear or scroll a pane to hide it.
+
+## S20. Switching off the Claude command's own notifications
+
+Run on 2026-12-01 with Claude Code 2.1.333: real interactive sessions (`~/claude_me --model haiku`) in a private tmux server (`tmux -L dwa-spike20`, tmux 3.8, `allow-passthrough on`), a scratch project, the S5 flags, hooks for `Notification` and `Stop` that log their input, and the pane's raw bytes taken with `pipe-pane`. Each run: one short prompt, 75 s of waiting, then a Bash call that needs permission and 15 s more. Scripts are in `spikes/s20/`. The question: does `"preferredNotifChannel": "notifications_disabled"` in the `--settings` file stop the notifications a session sends when it is idle or waits for a permission?
+
+| Pane's environment                              | Key in `--settings`      | Notification bytes in the pane's output            |
+| ----------------------------------------------- | ------------------------ | -------------------------------------------------- |
+| as tmux makes it (`TERM_PROGRAM=tmux`)          | absent                   | none, with or without a client attached            |
+| the same plus the Ghostty variables of the user | absent                   | none                                               |
+| `TERM_PROGRAM=ghostty` forced on the window     | absent                   | two, `\ePtmux;\e\e]777;notify;Claude Code;…\a\e\\` |
+| `TERM_PROGRAM=ghostty` forced on the window     | `notifications_disabled` | none                                               |
+| as tmux makes it                                | `terminal_bell`          | two bare BEL, which reach an attached client       |
+
+- **The key is read from the `--settings` file and silences.** With it the two `]777;notify` sequences ("Claude is waiting for your input" 4 ms after the `idle_prompt` hook, "Claude needs your permission" 2 ms after `permission_prompt`) are gone and nothing takes their place. `buildClaudeSettings` sets it for every session.
+- **The hooks still arrive**, key or no key: `Notification idle_prompt` 60.0 s after `Stop`, `permission_prompt` 6.0 s after `PermissionRequest`. So `agent_needs_input` and `elicitation_dialog`, which dwa reads, are not lost.
+- **Under tmux the `auto` channel sends nothing by itself**: tmux sets `TERM_PROGRAM=tmux` in a pane and answers the terminal's version question itself, and the Claude command knows no way to notify through that. A session notifies only when it is told the terminal (the forced variable) or a channel (`terminal_bell`, here from the settings; the profile's global config, which the S5 flags do not keep out, can name one too). The key in the generated settings wins over both.
+- **An attached client gets what the pane sends**: tmux unwraps the passthrough and the client receives plain `\e]777;notify;…\a`; a BEL goes through as well.
+- Not covered by the key: the progress sequences (`]9;4;…`) a session sends at a turn's start and end when it believes it runs in Ghostty. They did not appear with `TERM_PROGRAM=tmux`.
+- `messageIdleNotifThresholdMs` in `--settings` did nothing (it is read from the global config); the wait was 60 s in every run. `CLAUDE_CODE_DISABLE_NOTIFICATION_PRESENCE_CHECK` changed nothing either.
+- Not run: `allow-passthrough off`, since the key is enough; a real Ghostty, iTerm2 or kitty window as the client (the client was a second tmux); whether a focused terminal holds a notification back.
+
+## S21. Who started a turn, and how a session says it ended
+
+The same sessions and day as S20, with a hook on every event of `HOOK_EVENTS` (`spikes/s20/s21.sh`).
+
+| What started or ended it                                         | Hook events                                                                              |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| a prompt pasted and submitted (`load-buffer`, `paste-buffer -p`) | `UserPromptSubmit`, then `Stop` with `stop_hook_active: false`                           |
+| a wake by the `asyncRewake` hook, as the mailbox does it         | `UserPromptSubmit` 0.8 s after the hook ended, then `Stop` with `stop_hook_active: true` |
+| Escape during a tool call or while the model writes              | nothing: no `Stop`, no `PostToolUse`, no other event                                     |
+| `/exit`                                                          | `SessionEnd`, `reason: "prompt_input_exit"`                                              |
+| `tmux kill-pane`, `kill-window`, `kill -TERM` of the process     | `SessionEnd`, `reason: "other"`, within about 1.5 s                                      |
+| `kill -KILL` of the process                                      | no hook at all                                                                           |
+
+- **A woken turn has a `UserPromptSubmit` too**, so that event alone does not say the user typed. Its `prompt` is a `<task-notification>` with "Stop hook feedback" and the hook's text. dwa does not read the prompt: `Messaging` says when it hands a session something (`typed`), and a `UserPromptSubmit` within 15 seconds of that is the workspace's (`Workspace.hook`, `turnTold`).
+- **An interrupted turn ends without an event.** The session's activity stays as it was until its next event, and its turn's start is replaced by the next prompt's. The mailbox hook armed by the last `Stop` survives the interrupt.
+- **`reason` tells a session the user left from one that was ended**: `prompt_input_exit` is not a death (`USER_ENDINGS`); `other`, or no `SessionEnd` at all, is one when nobody in the workspace stopped the session.
+- After `kill -KILL` the session's waiting mailbox hook process stays behind as an orphan.
+
+## S22. The channels of dwa's own notifications
+
+Run on 2026-12-01 on macOS 27.2.1, by hand and through a daemon started alone for a scratch project (`POST /notifications/test`).
+
+| Channel                         | Result                                                                                                                                                                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `osascript`, texts as arguments | exit 0, the banner arrives; a body of `"; do shell script "touch …` is shown as text and runs nothing                                                                                                                                                   |
+| `terminal-notifier` 2.0.0       | 0.3 to 0.5 s when it ran shortly before, with `-group` and `-activate com.mitchellh.ghostty`; the first run after a long pause took more than 5 s and was ended by the timeout then in force, and the banner stood in for it. The timeout is 15 s since |
+| `afplay` of a system sound      | plays, exit 0                                                                                                                                                                                                                                           |
+| the terminals' escape sequences | with no client attached the test says so; **not run with a real terminal attached**                                                                                                                                                                     |
+
+- The banner belongs to Script Editor: its permission to notify decides whether it is shown, and a click opens it. terminal-notifier is the channel that brings the terminal forward; the bundle it activates is the one of the terminal the daemon was started from (`__CFBundleIdentifier`, else `TERM_PROGRAM`).
+- Open: whether a sequence written straight to a client's tty (`#{client_tty}`) while tmux draws arrives whole in Ghostty, iTerm2 and kitty, and whether a click on such a notification brings the window forward. Until that is watched the terminal channel is off unless switched on.

@@ -432,7 +432,17 @@ export async function configProblems(projectRoot: string): Promise<string[]> {
         "The project's config.toml has a [monitor] command, which is not used: only your personal config may name a command to run.",
       ]
     : [];
-  return [...monitor, ...checkSessions(config, ctx), ...checkWorkflows(projectRoot, ctx)];
+  const notifications = config.projectNotifications
+    ? [
+        "The project's config.toml has a [notifications] table, which is not used: which notifications are sent is set in your personal config.",
+      ]
+    : [];
+  return [
+    ...monitor,
+    ...notifications,
+    ...checkSessions(config, ctx),
+    ...checkWorkflows(projectRoot, ctx),
+  ];
 }
 
 /** Roles that name a profile the config does not define: they are not offered for handing work to. */
