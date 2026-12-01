@@ -452,3 +452,41 @@ Run on 2026-11-30 with tmux 3.8 on a spike server of its own (`spikes/s18/run.ts
 Not tested here: tmux 3.7, and how the titles of one-row panes read on a real terminal.
 
 What dwa does with it: `planLayout` gives both side columns their rows (`sideHeights`), never less than one a pane and always adding up; a new workspace builds the columns by splitting each pane from the one above; a workspace from before gets the panes it lacks by splitting main, across and down in turn.
+
+## S19. Switching off the Claude command's extras
+
+Run on 2026-12-01 with Claude Code 2.1.333: ten real interactive sessions (`~/claude_me --model haiku`) in a private tmux server (`tmux -L dwa-spike19`), in a scratch project with the S5 isolation flags and `--permission-mode dontAsk`, started with a cleaned environment plus the variable under test. Scripts are in `spikes/s19/`. The question: which switches take away the tips, the suggested prompt, the feedback prompts and the header at the top of a session. This spike is about what a pane shows, so the screen was the measure (`capture-pane`, several times during and after a turn).
+
+| Switch                                              | Without it                                          | With it                                                                                                  |
+| --------------------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `spinnerTipsEnabled: false` in `--settings`         | a `Tip: ...` line under the spinner in 5 of 7 turns | none in 4 turns, 24 captures                                                                             |
+| `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`        | a dim suggested prompt after 3 of 7 turns           | none after 4 turns; the `Try "..."` placeholder of an empty session was gone too (one run)               |
+| `DISABLE_FEEDBACK_COMMAND=1`                        | `/feedback` opens                                   | still listed in the slash menu (`/feedback`, `/bug (share)`), but running it answers "has been disabled" |
+| `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`             | the survey never came up in any session             | not observable; taken from the documentation                                                             |
+| `CLAUDE_CODE_HIDE_CWD=1`                            | third header row is the folder                      | the folder is gone; the header is still three rows, as high as the mascot                                |
+| `CLAUDE_CODE_HIDE_SETTINGS_HINT=1` (not documented) |                                                     | header the same; in the binary it gates hints in refusal texts                                           |
+| `IS_DEMO=1`                                         |                                                     | header the same                                                                                          |
+| `--resume <id>`                                     |                                                     | the same header, then the earlier conversation                                                           |
+| a pane 50 columns wide                              |                                                     | the same header                                                                                          |
+| a pane 30 columns wide                              |                                                     | five rows: the text wraps beside the mascot                                                              |
+
+The header, as started and with `CLAUDE_CODE_HIDE_CWD=1`:
+
+```
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   ~/Github/dwa/spikes/out/s19/proj
+```
+
+```
+ ▐▛███▛█
+▝▜██████▀  Claude Code v2.1.333
+ ▝▝   ▝▝   Haiku 5.5 · Claude Max
+```
+
+- **Nothing takes the header away.** The only `CLAUDE_CODE_HIDE_*` names in the binary are `HIDE_CWD`, `HIDE_SETTINGS_HINT` and `HIDE_REPLY_SERVER_NAME`; the header's own `hideLogo` is state inside the interface with no setting or variable behind it. The mascot, the version and the model line stay, and they scroll away with the first turns like any other output.
+- **The feedback command is refused, not hidden.** The slash menu still offers it.
+
+Not tested: the survey switch (it never came up to be switched off), `DEMO_VERSION` (it replaces the version text, it does not remove the row), the older name `DISABLE_BUG_COMMAND`, and what `IS_DEMO` changes later in a session.
+
+What dwa does with it: every session is started with `spinnerTipsEnabled: false` in its generated settings and with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, `DISABLE_FEEDBACK_COMMAND=1` and `CLAUDE_CODE_HIDE_CWD=1` in its environment (`QUIET_ENV` in `src/providers/claude/launch.ts`). A profile's `env` comes after them, so it can give one back. The header stays: dwa does not clear or scroll a pane to hide it.

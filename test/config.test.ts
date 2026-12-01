@@ -287,9 +287,12 @@ describe("buildClaudeLaunch", () => {
     );
   });
 
-  test("disables tool call timeouts and lets the profile override the environment", () => {
+  test("disables tool call timeouts and the Claude command's extras, and lets the profile override the environment", () => {
     const launch = buildClaudeLaunch({
-      profile: { ...profile, env: { MCP_TOOL_TIMEOUT: "5" } },
+      profile: {
+        ...profile,
+        env: { MCP_TOOL_TIMEOUT: "5", CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true" },
+      },
       sessionId: "sid",
       name: "dev",
       session: session(),
@@ -298,7 +301,13 @@ describe("buildClaudeLaunch", () => {
       CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
       CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: "0",
       MCP_TOOL_TIMEOUT: "5",
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true",
+      CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1",
+      DISABLE_FEEDBACK_COMMAND: "1",
+      CLAUDE_CODE_HIDE_CWD: "1",
     });
+    const plain = buildClaudeLaunch({ profile, sessionId: "sid", name: "dev", session: session() });
+    expect(plain.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toBe("false");
   });
 });
 
@@ -323,6 +332,7 @@ describe("generated session files", () => {
     expect(plain.permissions).toEqual({ allow: ["mcp__dwa"] });
     expect(plain).not.toHaveProperty("claudeMdExcludes");
     expect(plain).not.toHaveProperty("skillOverrides");
+    expect(plain.spinnerTipsEnabled).toBe(false);
 
     const settings = buildClaudeSettings(
       commands,

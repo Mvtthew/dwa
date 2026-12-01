@@ -27,6 +27,20 @@ const NO_TOOL_TIMEOUT_ENV = {
   MCP_TOOL_TIMEOUT: "2000000000",
 };
 
+/**
+ * Switches off what the Claude command shows by itself and a pane of a workspace has no use for:
+ * the suggested next prompt, the feedback survey, the feedback command (still listed, but it
+ * refuses) and the folder in the header. Nothing takes the rest of the header away. The user's
+ * own settings for these do not reach a session (docs/spikes.md, S5), so a profile's `env` is
+ * the way to get one back. See docs/spikes.md (S19).
+ */
+const QUIET_ENV = {
+  CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false",
+  CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1",
+  DISABLE_FEEDBACK_COMMAND: "1",
+  CLAUDE_CODE_HIDE_CWD: "1",
+};
+
 /** Hook events dwa listens to. `reduceHook` in src/daemon/activity.ts gives them meaning. */
 export const HOOK_EVENTS = [
   "SessionStart",
@@ -82,7 +96,7 @@ export function buildClaudeLaunch(request: LaunchRequest): Launch {
   // No first prompt here: one given as an argument is taken before the MCP servers have
   // connected, and the session then starts without the dwa tools (docs/spikes.md, S8). The
   // workspace types the task in once the tools are there (`Workspace.ready`).
-  return { argv, env: { ...NO_TOOL_TIMEOUT_ENV, ...request.profile.env } };
+  return { argv, env: { ...NO_TOOL_TIMEOUT_ENV, ...QUIET_ENV, ...request.profile.env } };
 }
 
 /** Waits for MCP servers that are still connecting; a session with a tool list has it only when named. */
@@ -110,7 +124,7 @@ const MAILBOX_EVENTS: readonly string[] = ["SessionStart", "Stop"];
  * Settings passed with `--settings`: hooks for state, the mailbox hook for incoming messages
  * (an `asyncRewake` hook, which wakes even an idle session; see docs/spikes.md, S3), a
  * statusline command for telemetry (it prints one line about the session: the row is there anyway),
- * the role's permission rules with the dwa tools always allowed, and the two things the launch
+ * no spinner tips, the role's permission rules with the dwa tools always allowed, and the two things the launch
  * flags cannot keep out: the user's personal instructions and project skills the role does not list.
  */
 export function buildClaudeSettings(
@@ -146,6 +160,8 @@ export function buildClaudeSettings(
   return {
     hooks,
     statusLine: { type: "command", command: commands.statusline },
+    // No tips under the spinner: they are about the Claude command, not the workspace.
+    spinnerTipsEnabled: false,
     permissions: {
       allow: [`mcp__${APP_NAME}`, ...session.allow],
       ...(session.deny.length > 0 ? { deny: session.deny } : {}),
