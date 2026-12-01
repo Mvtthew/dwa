@@ -16,6 +16,7 @@ import {
   NOTIFY_CHANNELS,
   NOTIFY_KINDS,
   type NotificationsTable,
+  soundProblem,
   TURN_SECONDS_RANGE,
   USAGE_PERCENT_RANGE,
 } from "./notify.ts";
@@ -124,6 +125,11 @@ const NotificationsSchema = z.strictObject({
     .int()
     .min(USAGE_PERCENT_RANGE[0])
     .max(USAGE_PERCENT_RANGE[1])
+    .optional(),
+  /** What the sound channel plays: a system sound's name or the path of a sound file. */
+  sound_name: z
+    .string()
+    .refine((value) => soundProblem(value) === null, "not a system sound's name or a path")
     .optional(),
 });
 

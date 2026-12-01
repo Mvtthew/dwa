@@ -420,7 +420,7 @@ export function ownNotifications(ctx: RoleContext): Record<string, unknown> {
  * `null` removes a key, and a text that is no valid config is not written.
  */
 export function saveNotifications(
-  changes: Record<string, boolean | number | null>,
+  changes: Record<string, boolean | number | string | null>,
   source: string,
   ctx: RoleContext,
   now: Date = new Date(),

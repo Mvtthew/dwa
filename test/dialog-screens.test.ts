@@ -842,6 +842,19 @@ describe("the settings of the workspace", () => {
     ).rejects.toThrow("50 to 100");
   });
 
+  test("the sound is saved by itself, an empty one as the built-in, and refused when it is none", async () => {
+    const { api, calls } = fakeApi({ "/notifications": () => settings() });
+    const screen = await notificationsScreen(api);
+    expect(screen.values?.sound_name).toBe("Glass");
+    await press(screen, "Save the sound", { sound_name: " Ping " });
+    expect(calls.at(-1)?.body).toEqual({ soundName: "Ping" });
+    await press(screen, "Save the sound", { sound_name: "" });
+    expect(calls.at(-1)?.body).toEqual({ soundName: "Glass" });
+    expect(
+      (async () => button(screen, "Save the sound").run({ ...screen.values, sound_name: "-v" }))(),
+    ).rejects.toThrow("system sound");
+  });
+
   test("a test says what was sent and what failed", async () => {
     const { api } = fakeApi({
       "/notifications": () => settings(),

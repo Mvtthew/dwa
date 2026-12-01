@@ -180,7 +180,7 @@ export class Notifier {
     const settings = await this.settings();
     const text = { title: `${APP_NAME} · ${this.deps.project}`, body: "This is a test." };
     const result = await this.deliver(text, "test", settings, true);
-    if (settings.channels.sound) await this.sound(result);
+    if (settings.channels.sound) await this.sound(result, settings);
     return result;
   }
 
@@ -224,7 +224,7 @@ export class Notifier {
         all.sent.push(...result.sent);
         all.failed.push(...result.failed);
       }
-      if (kinds.size > 0 && settings.channels.sound) await this.sound(all);
+      if (kinds.size > 0 && settings.channels.sound) await this.sound(all, settings);
       for (const { channel, error } of all.failed) {
         console.error(`a notification could not be sent (${channel}): ${error}`);
       }
@@ -291,10 +291,13 @@ export class Notifier {
     return result;
   }
 
-  private async sound(result: NotificationsTestResult): Promise<void> {
+  private async sound(
+    result: NotificationsTestResult,
+    settings: NotificationSettings,
+  ): Promise<void> {
     if (this.platform !== "darwin") return;
     try {
-      await this.spawn(soundArgv(), this.deps.env);
+      await this.spawn(soundArgv(settings.soundName, this.deps.env.HOME), this.deps.env);
       result.sent.push("sound");
     } catch (error) {
       result.failed.push({ channel: "sound", error: (error as Error).message });

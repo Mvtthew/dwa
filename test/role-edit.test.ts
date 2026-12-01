@@ -114,6 +114,14 @@ command = "claude"
 
     saveNotifications({ sound: null, usage_percent: 80 }, "notification settings", ctx);
     expect(ownNotifications(ctx)).toEqual({ question: false, usage_percent: 80 });
+    saveNotifications({ sound_name: "Ping" }, "notification settings", ctx);
+    expect(ownNotifications(ctx)).toEqual({
+      question: false,
+      usage_percent: 80,
+      sound_name: "Ping",
+    });
+    saveNotifications({ sound_name: null }, "notification settings", ctx);
+    expect(ownNotifications(ctx)).toEqual({ question: false, usage_percent: 80 });
 
     // What is no valid table is not written.
     const before = text();

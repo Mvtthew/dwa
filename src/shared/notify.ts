@@ -139,11 +139,55 @@ export const DEFAULT_USAGE_PERCENT = 90;
 export const TURN_SECONDS_RANGE = [0, 3600] as const;
 export const USAGE_PERCENT_RANGE = [50, 100] as const;
 
+/** The sound channel's sound without `sound_name`, and where a sound that is a name is found. */
+export const DEFAULT_SOUND = "Glass";
+export const SYSTEM_SOUNDS_DIR = "/System/Library/Sounds";
+/** The sounds macOS carries, for the hint of the settings; any other name there works too. */
+export const SYSTEM_SOUNDS = [
+  "Basso",
+  "Blow",
+  "Bottle",
+  "Frog",
+  "Funk",
+  "Glass",
+  "Hero",
+  "Morse",
+  "Ping",
+  "Pop",
+  "Purr",
+  "Sosumi",
+  "Submarine",
+  "Tink",
+] as const;
+export const SOUND_NAME_LENGTH = 1024;
+
+/**
+ * Why a text is no sound, or null: a sound is the name of a system sound ("Ping") or the path
+ * of a sound file, from the root or from the home folder ("~/…"). A name begins with a letter or
+ * a digit and a path with `/` or `~/`, so the player never reads one as an option.
+ */
+export function soundProblem(value: unknown): string | null {
+  const what = `Give the name of a system sound, like ${DEFAULT_SOUND} or Ping, or the path of a sound file that begins with / or ~/.`;
+  if (typeof value !== "string" || value === "" || value.length > SOUND_NAME_LENGTH) return what;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing them is the point
+  if (/[\u0000-\u001f\u007f]/.test(value)) return what;
+  if (value.startsWith("/") || value.startsWith("~/")) return null;
+  return /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/.test(value) && !value.includes("..") ? null : what;
+}
+
+/** The file a sound is: a path as it is (with the home folder for `~`), a name among the system's. */
+export function soundFile(sound: string, home: string | undefined): string {
+  if (sound.startsWith("~/")) return `${home ?? ""}${sound.slice(1)}`;
+  if (sound.startsWith("/")) return sound;
+  return `${SYSTEM_SOUNDS_DIR}/${sound}.aiff`;
+}
+
 /** `[notifications]` as a config file has it: a key that is absent means the default. */
 export type NotificationsTable = Partial<Record<NotifyKind | NotifyChannel, boolean>> & {
   hide_text?: boolean;
   turn_seconds?: number;
   usage_percent?: number;
+  sound_name?: string;
 };
 
 export interface NotificationSettings {
@@ -155,6 +199,8 @@ export interface NotificationSettings {
   turnSeconds: number;
   /** The use of a 5-hour or 7-day window, in percent, from which it is told. */
   usagePercent: number;
+  /** What the sound channel plays: a system sound's name or a sound file's path. */
+  soundName: string;
 }
 
 /** The table laid over the defaults. */
@@ -169,6 +215,7 @@ export function notifySettings(table: NotificationsTable | undefined): Notificat
     hideText: table?.hide_text ?? false,
     turnSeconds: table?.turn_seconds ?? DEFAULT_TURN_SECONDS,
     usagePercent: table?.usage_percent ?? DEFAULT_USAGE_PERCENT,
+    soundName: table?.sound_name ?? DEFAULT_SOUND,
   };
 }
 
@@ -178,8 +225,8 @@ export function notifySettings(table: NotificationsTable | undefined): Notificat
  */
 export function notifyKeys(
   settings: NotificationSettings,
-): Record<string, boolean | number | null> {
-  const keys: Record<string, boolean | number | null> = {};
+): Record<string, boolean | number | string | null> {
+  const keys: Record<string, boolean | number | string | null> = {};
   for (const { key, on } of NOTIFY_CHANNELS) {
     keys[key] = settings.channels[key] === on ? null : settings.channels[key];
   }
@@ -190,6 +237,7 @@ export function notifyKeys(
   keys.turn_seconds = settings.turnSeconds === DEFAULT_TURN_SECONDS ? null : settings.turnSeconds;
   keys.usage_percent =
     settings.usagePercent === DEFAULT_USAGE_PERCENT ? null : settings.usagePercent;
+  keys.sound_name = settings.soundName === DEFAULT_SOUND ? null : settings.soundName;
   return keys;
 }
 
@@ -309,10 +357,9 @@ export function notifierArgv(
   ];
 }
 
-export const NOTIFY_SOUND = "/System/Library/Sounds/Glass.aiff";
-
-export function soundArgv(): string[] {
-  return ["afplay", NOTIFY_SOUND];
+/** The sound is a file's path as an argument of the player, never an option of it. */
+export function soundArgv(sound: string, home: string | undefined): string[] {
+  return ["afplay", soundFile(soundProblem(sound) === null ? sound : DEFAULT_SOUND, home)];
 }
 
 const TERMINAL_BUNDLES: Record<string, string> = {

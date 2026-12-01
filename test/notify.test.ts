@@ -10,6 +10,8 @@ import {
   notifyKeys,
   notifySettings,
   notifyText,
+  soundArgv,
+  soundProblem,
   terminalBundle,
   terminalSequence,
   turnTold,
@@ -37,6 +39,32 @@ describe("notification settings", () => {
       30,
       90,
     ]);
+    expect(settings.soundName).toBe("Glass");
+  });
+
+  test("the sound is a system sound's name or a file's path, and only that", () => {
+    const settings = notifySettings({ sound_name: "Ping" });
+    expect(settings.soundName).toBe("Ping");
+    expect(notifyKeys(settings).sound_name).toBe("Ping");
+    expect(notifyKeys(notifySettings({ sound_name: "Glass" })).sound_name).toBeNull();
+    for (const sound of ["Ping", "My Sound_2", "/tmp/a b.wav", "~/Sounds/done.mp3"]) {
+      expect(soundProblem(sound)).toBeNull();
+    }
+    for (const sound of ["", "-v", "../etc/x", "a/b", "~root/x", "Ping\n", 5, undefined]) {
+      expect(soundProblem(sound)).toContain("system sound");
+    }
+    expect(soundArgv("Ping", "/Users/u")).toEqual(["afplay", "/System/Library/Sounds/Ping.aiff"]);
+    expect(soundArgv("/tmp/a b.wav", "/Users/u")).toEqual(["afplay", "/tmp/a b.wav"]);
+    expect(soundArgv("~/Sounds/done.mp3", "/Users/u")).toEqual([
+      "afplay",
+      "/Users/u/Sounds/done.mp3",
+    ]);
+    // What is no sound never reaches the player.
+    expect(soundArgv("-v", "/Users/u")).toEqual(["afplay", "/System/Library/Sounds/Glass.aiff"]);
+    expect(parseConfig('[notifications]\nsound_name = "Ping"\n', "user").notifications).toEqual({
+      sound_name: "Ping",
+    });
+    expect(() => parseConfig('[notifications]\nsound_name = "-v"\n', "user")).toThrow();
   });
 
   test("the table is laid over the defaults, and only what differs is written", () => {
@@ -310,6 +338,14 @@ describe("the notifier", () => {
     notifier.notify({ kind: "turn_failed", session: "b" });
     await fire();
     expect(runs.map((argv) => argv[0])).toEqual(["osascript", "osascript", "afplay"]);
+    expect(runs.at(-1)).toEqual(["afplay", "/System/Library/Sounds/Glass.aiff"]);
+  });
+
+  test("the sound that plays is the one the settings name", async () => {
+    const { notifier, runs, fire } = setup({ sound: true, banner: false, sound_name: "Ping" });
+    notifier.notify({ kind: "question", session: "a" });
+    await fire();
+    expect(runs).toEqual([["afplay", "/System/Library/Sounds/Ping.aiff"]]);
   });
 
   test("terminal-notifier takes the banner's place, and the banner stands in when it fails", async () => {

@@ -3,11 +3,14 @@
 
 import { APP_NAME } from "../shared/constants.ts";
 import {
+  DEFAULT_SOUND,
   DEFAULT_TURN_SECONDS,
   DEFAULT_USAGE_PERCENT,
   NOTIFY_CHANNELS,
   NOTIFY_GROUPS,
   NOTIFY_KINDS,
+  SYSTEM_SOUNDS,
+  soundProblem,
   TURN_SECONDS_RANGE,
   USAGE_PERCENT_RANGE,
 } from "../shared/notify.ts";
@@ -28,6 +31,7 @@ const eventKey = (key: string) => `event:${key}`;
 const HIDE = "hide_text";
 const TURN = "turn_seconds";
 const USAGE = "usage_percent";
+const SOUND = "sound_name";
 
 const WHAT = `What ${APP_NAME} tells you about outside its window. A switch holds as soon as it is flipped;\nall of it is kept in your personal config, for every project. The Claude command's own\nnotifications are off in every session.`;
 
@@ -106,6 +110,29 @@ function notificationRows(
     }
   }
   rows.push(
+    { kind: "heading", text: "SOUND" },
+    {
+      kind: "note",
+      text: `What "Sound" plays: one of ${SYSTEM_SOUNDS.join(", ")},\nor the path of a sound file of your own (/… or ~/…).`,
+    },
+    { kind: "input", key: SOUND, label: "Sound", placeholder: DEFAULT_SOUND },
+    {
+      kind: "button",
+      label: "Save the sound",
+      tone: "good",
+      hint: '"Send a test" plays it when the sound is on',
+      run: async (values) => {
+        const soundName = (values[SOUND] ?? "").trim() || DEFAULT_SOUND;
+        const problem = soundProblem(soundName);
+        if (problem) throw new Error(problem);
+        const saved = await api.call<NotificationsInfo>("POST", "/notifications", {
+          soundName,
+        } satisfies NotificationsRequest);
+        return {
+          replace: notificationsFrom(api, saved, { text: "The sound is saved.", tone: "good" }),
+        };
+      },
+    },
     { kind: "heading", text: "NUMBERS" },
     {
       kind: "input",
@@ -176,6 +203,7 @@ function notificationsFrom(
       [HIDE]: flag(info.hideText),
       [TURN]: String(info.turnSeconds),
       [USAGE]: String(info.usagePercent),
+      [SOUND]: info.soundName,
     },
   };
 }

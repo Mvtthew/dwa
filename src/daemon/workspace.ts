@@ -37,12 +37,14 @@ import {
 } from "../shared/constants.ts";
 import type { CostRow } from "../shared/cost.ts";
 import {
+  DEFAULT_SOUND,
   NOTIFY_CHANNELS,
   NOTIFY_KINDS,
   type NotificationSettings,
   type NotifyEvent,
   notifyKeys,
   notifySettings,
+  soundProblem,
   TURN_SECONDS_RANGE,
   type TurnStart,
   turnTold,
@@ -1812,6 +1814,11 @@ export class Workspace {
           hideText: request.hideText ?? before.hideText,
           turnSeconds: request.turnSeconds ?? before.turnSeconds,
           usagePercent: request.usagePercent ?? before.usagePercent,
+          // An empty text is the built-in sound; what is no text is refused below.
+          soundName:
+            typeof request.soundName === "string"
+              ? request.soundName.trim() || DEFAULT_SOUND
+              : (request.soundName ?? before.soundName),
         };
     const switches = (
       asked: unknown,
@@ -1848,6 +1855,8 @@ export class Workspace {
         `Give the usage in whole percent, ${USAGE_PERCENT_RANGE[0]} to ${USAGE_PERCENT_RANGE[1]}.`,
       );
     }
+    const problem = soundProblem(after.soundName);
+    if (problem) throw new WorkspaceError(problem);
     saveNotifications(
       notifyKeys(after),
       "notification settings",

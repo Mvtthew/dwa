@@ -222,6 +222,8 @@ export interface NotificationsRequest {
   hideText?: boolean;
   turnSeconds?: number;
   usagePercent?: number;
+  /** A system sound's name or a sound file's path; an empty text is the built-in sound. */
+  soundName?: string;
   reset?: true;
 }
 

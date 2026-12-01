@@ -294,13 +294,14 @@ The Claude command's own notifications (a session is idle, a session needs input
 | A usage limit is near                                          | `usage_near`     | on              |
 | A cost limit was passed                                        | `cost_limit`     | off             |
 
-They are delivered through any of four ways: the system banner (`banner`, on), an escape sequence to the terminals attached to the workspace (`terminal`), `terminal-notifier` when it is installed, which brings your terminal forward on a click and otherwise leaves it to the banner (`terminal_notifier`), and a sound (`sound`). The banner, terminal-notifier and the sound are for macOS; elsewhere only the terminal's way works. Events of one kind that come together are one notification, and the sound plays once.
+They are delivered through any of four ways: the system banner (`banner`, on), an escape sequence to the terminals attached to the workspace (`terminal`), `terminal-notifier` when it is installed, which brings your terminal forward on a click and otherwise leaves it to the banner (`terminal_notifier`), and a sound (`sound`), which is `sound_name`: the name of a system sound (`Glass` without the key; `Ping`, `Hero`, `Submarine`, ...) or the path of a sound file of your own (`/…` or `~/…`). The banner, terminal-notifier and the sound are for macOS; elsewhere only the terminal's way works. Events of one kind that come together are one notification, and the sound plays once.
 
 The main session's turn end is told when something else started the turn (an agent's result, a message, a task dwa typed) or when the turn took at least `turn_seconds` (30); a short answer to what you just typed is not. `usage_percent` (90) is the use of the 5-hour or 7-day window from which you are told, once per window. `hide_text = true` leaves only who and what kind in the text. "Send a test" in the dialog shows what arrives.
 
 ```toml
 [notifications]
 sound = true
+sound_name = "Ping"
 message = true
 turn_seconds = 60
 ```
