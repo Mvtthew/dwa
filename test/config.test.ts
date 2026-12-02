@@ -335,6 +335,7 @@ describe("generated session files", () => {
     expect(plain.spinnerTipsEnabled).toBe(false);
     // The Claude command's own notifications are off: the workspace sends its own.
     expect(plain.preferredNotifChannel).toBe("notifications_disabled");
+    expect(plain.prefersReducedMotion).toBe(true);
 
     const settings = buildClaudeSettings(
       commands,

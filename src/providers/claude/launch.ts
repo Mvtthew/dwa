@@ -166,6 +166,10 @@ export function buildClaudeSettings(
     // the user's setting for them does not reach a session (docs/spikes.md, S5), and the
     // workspace sends its own (src/daemon/notify.ts). See docs/spikes.md (S20).
     preferredNotifChannel: "notifications_disabled",
+    // Less animation in every session: a workspace shows many of them at once, and each
+    // frame of a spinner is a redraw of a pane. The user's own setting does not reach a
+    // session (docs/spikes.md, S5).
+    prefersReducedMotion: true,
     permissions: {
       allow: [`mcp__${APP_NAME}`, ...session.allow],
       ...(session.deny.length > 0 ? { deny: session.deny } : {}),
