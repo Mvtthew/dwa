@@ -535,6 +535,74 @@ describe("a restart asked for by an agent", () => {
   });
 });
 
+describe("the Code Mode switch", () => {
+  const personal = () => join(dir, "home", "dwa", "config.toml");
+  const coded = (agent: AgentInfo) =>
+    tmux.panes.get(agent.paneId)?.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE === "1";
+
+  test("writes the personal config, restarts nothing and holds for the agents started after it", async () => {
+    await workspace.up();
+    const main = (await workspace.state()).main as AgentInfo;
+    working(main);
+    event(main, "Stop");
+    const before = await workspace.spawn({ name: "before", role: "explore" });
+    const off = { on: false, auto: true, project: false, main: false };
+    expect(await workspace.codeModeInfo()).toEqual(off);
+
+    expect(await workspace.setCodeMode({ on: true })).toEqual({ ...off, on: true });
+    expect(readFileSync(personal(), "utf8")).toBe("[main]\ncode_mode = true\n");
+    expect(respawns()).toBe(0);
+    const after = await workspace.spawn({ name: "after", role: "explore" });
+    expect([coded(main), coded(before), coded(after)]).toEqual([false, false, true]);
+    expect([flag(before, "--permission-mode"), flag(after, "--permission-mode")]).toEqual([
+      "dontAsk",
+      "auto",
+    ]);
+
+    // A restart that continues the main session's conversation leaves it as it began.
+    expect(await workspace.restart("main")).toBe("restarted");
+    expect(argvOf(main)).toContain("--resume");
+    expect(coded(main)).toBe(false);
+    // It takes the mode with a new conversation, which has had no prompt yet.
+    await workspace.freshMain();
+    expect(argvOf(main)).not.toContain("--resume");
+    expect(coded(main)).toBe(true);
+    expect((await workspace.codeModeInfo()).main).toBe(true);
+    expect(await workspace.restart("main")).toBe("restarted");
+    expect(argvOf(main)).not.toContain("--resume");
+
+    // The agents' auto mode has a switch of its own; absent means on.
+    expect((await workspace.setCodeMode({ auto: false })).auto).toBe(false);
+    expect(readFileSync(personal(), "utf8")).toContain("code_mode_auto = false");
+    const kept = await workspace.spawn({ name: "kept", role: "explore" });
+    expect([coded(kept), flag(kept, "--permission-mode")]).toEqual([true, "dontAsk"]);
+    // Off again: absent means off, so the lines go.
+    expect(await workspace.setCodeMode({ on: false, auto: true })).toMatchObject({
+      on: false,
+      auto: true,
+      main: true,
+    });
+    expect(readFileSync(personal(), "utf8")).not.toContain("code_mode");
+  });
+
+  test("is left to the project's config, and to a profile that says so itself", async () => {
+    saveMain({ code_mode: true }, "test", "project", { projectRoot: dir, env });
+    await workspace.up();
+    expect(await workspace.codeModeInfo()).toMatchObject({ on: true, project: true, main: true });
+    await expect(workspace.setCodeMode({ on: false })).rejects.toThrow("[main] code_mode");
+    expect(existsSync(personal())).toBe(false);
+
+    appendFileSync(
+      join(dir, ".dwa", "config.toml"),
+      '\n[profiles.plain]\ncommand = "claude"\ncode_mode = false\n',
+    );
+    await workspace.down();
+    await workspace.up({ profile: "plain" });
+    expect(await workspace.codeModeInfo()).toMatchObject({ on: false, profile: "plain" });
+    await expect(workspace.setCodeMode({ on: true })).rejects.toThrow("[profiles.plain]");
+  });
+});
+
 describe("the leader mode switch", () => {
   const personal = () => join(dir, "home", "dwa", "config.toml");
   const prompt = () =>

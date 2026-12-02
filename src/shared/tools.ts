@@ -1,6 +1,12 @@
 // What the "Agent tools" dialog shows and what a change in it means for a session's
 // capabilities. Pure: the daemon supplies what it knows about servers and tools in use.
-import { ALL_TOOLS, type Capabilities, listedTools, SUBAGENT_TOOLS } from "./capabilities.ts";
+import {
+  ALL_TOOLS,
+  type Capabilities,
+  CODE_MODE_TOOL,
+  listedTools,
+  SUBAGENT_TOOLS,
+} from "./capabilities.ts";
 import { APP_NAME } from "./constants.ts";
 import type { Origins, ResolvedSession } from "./roles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
@@ -91,7 +97,11 @@ function withItem(list: string[], item: string): string[] {
 /** The rows of the dialog for a session with these capabilities. */
 export function toolView(caps: Capabilities, origins: Origins, sources: ToolSources): ToolView {
   const deny = caps.deny ?? [];
-  const builtinSeen = sources.seen.filter((name) => !name.startsWith(MCP_PREFIX));
+  // Not the tool of Code Mode, which a session of such a profile is seen to call: it is the
+  // launch's, not the role's, and a session without it has no tool left (docs/spikes.md, S24).
+  const builtinSeen = sources.seen.filter(
+    (name) => !name.startsWith(MCP_PREFIX) && name !== CODE_MODE_TOOL,
+  );
   const extra = [...(caps.tools ?? []), ...(caps.deny_tools ?? []), ...builtinSeen]
     .filter((name) => !BUILTIN_TOOLS.includes(name))
     .sort((a, b) => a.localeCompare(b));

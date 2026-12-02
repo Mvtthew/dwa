@@ -28,6 +28,17 @@ export const CONFIG_TEMPLATE = `# ${APP_NAME} project configuration. Personal se
 # [profiles.chrome]
 # command = "~/claude_me"
 # args = ["--chrome"]
+#
+# A profile whose sessions run in the Claude command's experimental Code Mode (the model writes
+# scripts that call its tools). Compare with "${APP_NAME} cost --by profile". Its agents run in
+# the "auto" permission mode whatever their role says, because a permission prompt holds up a
+# whole script; the main session keeps its own mode, and so does an agent started with one.
+# [profiles.codemode]
+# command = "~/claude_me"
+# code_mode = true
+# code_mode_auto = false          # the agents keep their roles' permission modes
+# For every profile at once, the same two keys go under [main]; the settings popup has the
+# switch ("Code Mode…"), which writes your personal config.
 
 # Sessions do not load your own Claude Code setup (plugins, MCP servers, skills, settings,
 # personal CLAUDE.md). They get the project's own Claude files and what is set here and in the

@@ -4,6 +4,7 @@ import {
   DEFAULT_CLAUDE_COMMAND,
   MIN_BUN_VERSION,
   MIN_CLAUDE_VERSION,
+  MIN_CODE_MODE_VERSION,
   MIN_TMUX_VERSION,
 } from "../shared/constants.ts";
 import { expandPath, findProjectRoot } from "../shared/paths.ts";
@@ -46,9 +47,29 @@ async function checkCommand(
   return { name, ok: true, detail: firstLine };
 }
 
+/**
+ * A profile with `code_mode`: the command has to be new enough, and what cannot be checked
+ * from here is said, since a session that waits at the command's question starts no work.
+ */
+async function checkCodeMode(command: string, run: RunCommand): Promise<CheckResult> {
+  const result = await checkCommand(
+    `code mode (${command})`,
+    [expandPath(command), "--version"],
+    MIN_CODE_MODE_VERSION,
+    run,
+  );
+  if (!result.ok) return result;
+  return {
+    ...result,
+    detail: `${result.detail}; the command asks once to confirm Code Mode, so start it by hand with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 before the first session`,
+  };
+}
+
 export interface DoctorOptions {
   /** Claude commands to check. Defaults to `$DWA_CLAUDE_COMMAND` or `claude`. */
   claudeCommands?: string[];
+  /** The commands of the profiles with `code_mode`, which need a newer version. */
+  codeModeCommands?: string[];
   bunVersion?: string;
   run?: RunCommand;
 }
@@ -74,6 +95,7 @@ export async function runChecks(options: DoctorOptions = {}): Promise<CheckResul
         run,
       ),
     ),
+    ...(options.codeModeCommands ?? []).map((command) => checkCodeMode(command, run)),
   ]);
 
   return [bun, ...others];
@@ -84,8 +106,12 @@ export async function doctor(projectRoot: string = findProjectRoot()): Promise<n
   const problems = await configProblems(projectRoot);
   // A config that does not parse still leaves the tools worth checking, with the plain command.
   const config = await loadConfig(projectRoot).catch(() => EMPTY_CONFIG);
-  const commands = [...new Set(allProfiles(config).map((profile) => profile.command))];
-  const results = await runChecks({ claudeCommands: commands });
+  const profiles = allProfiles(config);
+  const commands = [...new Set(profiles.map((profile) => profile.command))];
+  const codeMode = [
+    ...new Set(profiles.filter((profile) => profile.codeMode).map((profile) => profile.command)),
+  ];
+  const results = await runChecks({ claudeCommands: commands, codeModeCommands: codeMode });
   results.push(
     problems.length === 0
       ? { name: "configuration", ok: true, detail: "config, roles and workflows are sound" }

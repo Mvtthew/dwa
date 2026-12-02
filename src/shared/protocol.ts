@@ -173,6 +173,26 @@ export interface LeaderInfo {
   project: boolean;
 }
 
+/** Code Mode of the workspace's sessions, as the config files are now (`[main] code_mode`). */
+export interface CodeModeInfo {
+  /** Whether a session started now with the workspace's profile runs in Code Mode. */
+  on: boolean;
+  /** Whether an agent in Code Mode then runs in the `auto` permission mode. */
+  auto: boolean;
+  /** The project's config sets `[main] code_mode`, so the switch (which writes the personal config) cannot. */
+  project: boolean;
+  /** The workspace's profile sets `code_mode` itself, which wins over `[main]`: its name. */
+  profile?: string;
+  /** Whether the main session's conversation is in Code Mode; absent while none runs. */
+  main?: boolean;
+}
+
+/** A change of the switch; a key that is left out stays as it is. */
+export interface CodeModeRequest {
+  on?: boolean;
+  auto?: boolean;
+}
+
 /** How many sessions may run at a time when work is handed over, as the config files are now. */
 export interface CapsInfo {
   /** Sessions that lead a part, under the main session: the number that holds. */

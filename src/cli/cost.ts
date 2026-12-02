@@ -1,4 +1,5 @@
-// `dwa cost`: what the sessions of this project have spent, per role, model, effort or task.
+// `dwa cost`: what the sessions of this project have spent, per role, model, effort, profile
+// or task.
 // It reads what the daemon stored from each session's status line; no model call is made.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import {
 import { runDir } from "../shared/paths.ts";
 import { call, DaemonUnreachable } from "./client.ts";
 
-const USAGE = `Usage: ${APP_NAME} cost [--by role|model|effort|task] [--since <date>] [--json]`;
+const USAGE = `Usage: ${APP_NAME} cost [--by role|model|effort|profile|task] [--since <date>] [--json]`;
 
 /** The rows from the daemon, or from the store itself while no daemon runs for the project. */
 async function costRows(projectRoot: string, since: number): Promise<CostRow[]> {

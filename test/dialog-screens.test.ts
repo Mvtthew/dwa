@@ -799,6 +799,7 @@ describe("the settings of the workspace", () => {
     expect(labels(screen, "button")).toEqual([
       "Notifications…",
       "Leader mode…",
+      "Code Mode…",
       "Cost limits…",
       "Logo effects…",
       "Close",

@@ -396,6 +396,12 @@ export interface SessionRequest {
    * a later edit of its role's file. Without it the role's `lead` decides.
    */
   lead?: boolean;
+  /**
+   * The session is an agent of a profile in Code Mode that has its agents run in `auto`
+   * (`code_mode_auto`). Only the daemon sets it, from the profile the session is started
+   * with; a request never carries it. See `resolveLayers`.
+   */
+  codeModeAuto?: boolean;
 }
 
 export type Spawner = "leader" | "session";
@@ -403,7 +409,8 @@ export type Spawner = "leader" | "session";
 /**
  * Where a value comes from: "defaults", "role <name>", "run" (the role for this workspace
  * run), "session" (given when the session was started), "lead" (taken away because the session
- * that leads its part lacks it) or "agent" (changed while it ran).
+ * that leads its part lacks it), "agent" (changed while it ran) or "code mode" (the `auto`
+ * permission mode of an agent whose profile is in Code Mode).
  */
 export type Origins = Partial<Record<keyof Capabilities, string>>;
 
@@ -455,6 +462,13 @@ export function roleLeads(name: string | undefined, ctx: RoleContext): boolean {
 }
 
 const WIDENING_KEYS = ["tools", "allow", "permission_mode"] as const;
+/** The origin of a permission mode that the profile's Code Mode gave (`Origins`). */
+export const CODE_MODE_ORIGIN = "code mode";
+/**
+ * The modes Code Mode leaves alone: a session that only plans must not start to act, and one
+ * that is asked nothing already is.
+ */
+const MODES_KEPT_IN_CODE_MODE: readonly (string | undefined)[] = ["plan", "bypassPermissions"];
 const NARROWING_LISTS = ["deny", "off_mcp", "off_plugins", "off_skills"] as const;
 
 function isSkill(dir: string, files: RoleFiles): boolean {
@@ -609,7 +623,8 @@ function narrowBy(caps: Capabilities, inherited: Capabilities, ctx: RoleContext)
 
 /**
  * Puts the layers of a session on top of each other and remembers which one each value is
- * from: `[defaults]`, the role's parents, the role, the role's values for this workspace run,
+ * from: `[defaults]`, the role's parents, the role, the `auto` mode of an agent in Code Mode
+ * ("code mode"), the role's values for this workspace run,
  * what the session was given at its start, what the session that leads its part lacks
  * ("lead"), and what was changed for it while it ran.
  */
@@ -645,6 +660,17 @@ export function resolveLayers(request: SessionRequest, ctx: RoleContext): Layers
     if (config.projectDefaults?.[key] !== undefined && origins[key]) origins[key] = "defaults";
   }
   for (const loaded of chain) put(layerCapabilities(caps, loaded.role), `role ${loaded.name}`);
+  // An agent in Code Mode runs in `auto`, whatever its role and `[defaults]` say: a permission
+  // prompt holds up a whole script, a "No" ends it, and an agent has nobody to answer
+  // (docs/spikes.md, S24). It is a default: what is saved for the role in this run, given to
+  // the session at its start or changed for it lies on top.
+  if (
+    request.codeModeAuto &&
+    !request.main &&
+    !MODES_KEPT_IN_CODE_MODE.includes(caps.permission_mode)
+  ) {
+    put({ ...caps, permission_mode: "auto" }, CODE_MODE_ORIGIN);
+  }
   put(layerCapabilities(caps, pickCapabilities(request.roleRun ?? {})), "run");
   put(
     request.narrowOnly ? narrow(caps, overrides, who, ctx) : layerCapabilities(caps, overrides),

@@ -131,6 +131,7 @@ function from(origin: string | undefined): string {
   if (origin === "session") return "set when this session was started";
   if (origin === "lead") return "taken away with the session that leads its part";
   if (origin === "agent") return "changed for this session";
+  if (origin === "code mode") return "from its profile's Code Mode";
   return `from ${origin}`;
 }
 

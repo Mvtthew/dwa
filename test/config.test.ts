@@ -129,6 +129,50 @@ describe("resolveProfile", () => {
     });
   });
 
+  test("says that a profile runs in Code Mode only when it does", () => {
+    const parsed = parseConfig(
+      '[profiles.plain]\ncommand = "claude"\n[profiles.off]\ncommand = "claude"\ncode_mode = false\n' +
+        '[profiles.code]\ncommand = "claude"\ncode_mode = true',
+      "test",
+    );
+    expect(resolveProfile(parsed, { agentProfile: "code" }, env).codeMode).toBe(true);
+    expect("codeMode" in resolveProfile(parsed, { agentProfile: "off" }, env)).toBe(false);
+    expect("codeMode" in resolveProfile(parsed, { agentProfile: "plain" }, env)).toBe(false);
+  });
+
+  test("takes Code Mode from [main] for a profile that does not say so itself", () => {
+    const parsed = parseConfig(
+      '[main]\ncode_mode = true\ncode_mode_auto = false\n[profiles.plain]\ncommand = "claude"\n' +
+        '[profiles.off]\ncommand = "claude"\ncode_mode = false\ncode_mode_auto = true',
+      "test",
+    );
+    expect(resolveProfile(parsed, { agentProfile: "plain" }, env)).toMatchObject({
+      codeMode: true,
+      keepModes: true,
+    });
+    const off = resolveProfile(parsed, { agentProfile: "off" }, env);
+    expect("codeMode" in off || "keepModes" in off).toBe(false);
+    // Also without a profile of that name: the plain command and the one from the environment.
+    const none = parseConfig("[main]\ncode_mode = true", "test");
+    expect(resolveProfile(none, {}, env)).toMatchObject({ name: "default", codeMode: true });
+    expect(resolveProfile(none, {}, { ...env, DWA_CLAUDE_COMMAND: "/x/claude" })).toMatchObject({
+      name: "env",
+      codeMode: true,
+    });
+  });
+
+  test("says that a Code Mode profile keeps its agents' permission modes only when it does", () => {
+    const parsed = parseConfig(
+      '[profiles.code]\ncommand = "claude"\ncode_mode = true\n' +
+        '[profiles.auto]\ncommand = "claude"\ncode_mode = true\ncode_mode_auto = true\n' +
+        '[profiles.kept]\ncommand = "claude"\ncode_mode = true\ncode_mode_auto = false',
+      "test",
+    );
+    expect(resolveProfile(parsed, { agentProfile: "kept" }, env).keepModes).toBe(true);
+    expect("keepModes" in resolveProfile(parsed, { agentProfile: "code" }, env)).toBe(false);
+    expect("keepModes" in resolveProfile(parsed, { agentProfile: "auto" }, env)).toBe(false);
+  });
+
   test("expands the command", () => {
     expect(resolveProfile(config, {}, env).command).toBe(join(homedir(), "claude_me"));
     expect(resolveProfile(config, { agentProfile: "work" }, env)).toMatchObject({
@@ -308,6 +352,35 @@ describe("buildClaudeLaunch", () => {
     });
     const plain = buildClaudeLaunch({ profile, sessionId: "sid", name: "dev", session: session() });
     expect(plain.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toBe("false");
+  });
+
+  test("a profile with code_mode switches Code Mode on and gives the session its tool", () => {
+    const launch = (codeMode: boolean, values: Partial<ResolvedSession>, env = {}) =>
+      buildClaudeLaunch({
+        profile: { ...profile, env, ...(codeMode ? { codeMode: true as const } : {}) },
+        sessionId: "sid",
+        name: "dev",
+        session: session(values),
+      });
+    const tools = (argv: string[]) => argv[argv.indexOf("--tools") + 1];
+    const on = launch(true, { tools: ["Read", "Bash"] });
+    expect(on.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("1");
+    expect(tools(on.argv)).toBe("Read,Bash,WaitForMcpServers,REPL");
+    // A role that lists the tool itself has it once.
+    expect(tools(launch(true, { tools: ["REPL", "Read"] }).argv)).toBe(
+      "REPL,Read,WaitForMcpServers",
+    );
+    // Every tool: there is no list to add to.
+    expect(launch(true, {}).argv).not.toContain("--tools");
+    // The profile's own environment still wins.
+    expect(
+      launch(true, {}, { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0" }).env
+        .CLAUDE_CODE_EXPERIMENTAL_CODE_MODE,
+    ).toBe("0");
+
+    const off = launch(false, { tools: ["Read", "Bash"] });
+    expect(off.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBeUndefined();
+    expect(tools(off.argv)).toBe("Read,Bash,WaitForMcpServers");
   });
 });
 

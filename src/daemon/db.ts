@@ -397,6 +397,11 @@ const MIGRATIONS = [
      first_at INTEGER NOT NULL,
      PRIMARY KEY (role, source, kind, name)
    );`,
+  // How many turns a session has ended and how long they took together, from its prompt to
+  // its `Stop`: what a way of running sessions costs in time is not to be had from how long
+  // a session lived.
+  `ALTER TABLE agents ADD COLUMN turns INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE agents ADD COLUMN turn_ms INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 const HANDOVER_COLUMNS = `id, name, state, detail, spawned_by AS spawnedBy, keep,
@@ -786,6 +791,13 @@ export class Store {
       .run(tokens, id);
   }
 
+  /** Counts a turn the session has ended and the time it took. */
+  addTurn(id: string, ms: number): void {
+    this.db
+      .query("UPDATE agents SET turns = turns + 1, turn_ms = turn_ms + ? WHERE id = ?")
+      .run(Math.max(0, Math.round(ms)), id);
+  }
+
   /** What a session and the sessions it started have spent together; null when none has said. */
   spentUnder(id: string): number | null {
     const row = this.db
@@ -810,17 +822,18 @@ export class Store {
 
   /**
    * Every session created from `since` on, the ones that are gone included, as the cost report
-   * reads them: who started it, the model and effort of its stored launch, and its spend.
+   * reads them: who started it, its profile, the model and effort of its stored launch, its
+   * spend and its turns.
    */
   costRows(since: number): CostRow[] {
     return this.db
       .query(
-        `SELECT id, name, role, kind, json_extract(launch, '$.model') AS model,
+        `SELECT id, name, role, kind, profile, json_extract(launch, '$.model') AS model,
            json_extract(launch, '$.effort') AS effort,
            CASE WHEN cost_last IS NULL AND cost_base = 0 THEN NULL
                 ELSE cost_base + COALESCE(cost_last, 0) END AS spentUsd,
            created_at AS createdAt, COALESCE(finished_at, stopped_at) AS endedAt,
-           spawned_by AS spawnedBy, context_peak AS contextPeak
+           spawned_by AS spawnedBy, context_peak AS contextPeak, turns, turn_ms AS turnMs
          FROM agents WHERE created_at >= ? ORDER BY created_at, rowid`,
       )
       .all(since) as CostRow[];

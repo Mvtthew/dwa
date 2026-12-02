@@ -60,6 +60,8 @@ import type {
   Applied,
   CapsInfo,
   CapsRequest,
+  CodeModeInfo,
+  CodeModeRequest,
   CostLimitsInfo,
   CostLimitsRequest,
   EndedAgent,
@@ -89,6 +91,7 @@ import type {
 import { addSample, perMinute, RATE_STEP_MS, type RateSample } from "../shared/rate.ts";
 import {
   describeTarget,
+  type MainChanges,
   noticeEdits,
   ownLayout,
   ownMain,
@@ -286,6 +289,46 @@ export interface StoredRequest {
   lead?: boolean;
   /** The workflow engine started it as a step of a run; the daemon's own finding, like `spawner`. */
   step?: true;
+  /**
+   * Its conversation began in the Claude command's Code Mode (its profile's `code_mode` then).
+   * The daemon's own finding, and what a restart that continues the conversation goes by.
+   */
+  codeMode?: true;
+  /**
+   * It is an agent that runs in `auto` because its profile is in Code Mode
+   * (`SessionRequest.codeModeAuto`), as found when it was last started. The daemon's own
+   * finding (`Workspace.codeModeAuto`); never taken from a request.
+   */
+  codeModeAuto?: true;
+}
+
+/**
+ * The profile a conversation is continued with. The mode is the conversation's: one that began
+ * in Code Mode is continued in it, or the Claude command refuses and exits, and one that did
+ * not goes on with its ordinary tools whatever is asked for. So what the profile says by now
+ * holds for a new conversation only. See docs/spikes.md (S24).
+ */
+function continuedWith(profile: ResolvedProfile, codeMode: boolean): ResolvedProfile {
+  const rest = { ...profile };
+  delete rest.codeMode;
+  return codeMode ? { ...rest, codeMode: true } : rest;
+}
+
+/** Whether the agents of this profile run in `auto` because of its Code Mode. */
+function autoByCodeMode(profile: ResolvedProfile): boolean {
+  return profile.codeMode === true && !profile.keepModes;
+}
+
+/** The stored request with what the profile's Code Mode decides, each present only when on. */
+function withCodeMode(stored: StoredRequest, codeMode: boolean, auto: boolean): StoredRequest {
+  const rest = { ...stored };
+  delete rest.codeMode;
+  delete rest.codeModeAuto;
+  return {
+    ...rest,
+    ...(codeMode ? { codeMode: true as const } : {}),
+    ...(auto ? { codeModeAuto: true as const } : {}),
+  };
 }
 
 /** What a session is in the handing over of work. */
@@ -728,7 +771,7 @@ export class Workspace {
         { id, kind: "main", name: "main", profile: profile.name, sessionId, role: session.role },
         panes.main,
         session,
-        { main: true },
+        { main: true, ...(profile.codeMode ? { codeMode: true as const } : {}) },
       );
       await this.followResizes();
       await this.relayout();
@@ -816,7 +859,7 @@ export class Workspace {
           : undefined;
       const leading = from && this.standing(from.id) === "lead" ? from : part;
       const inherited = leading ? passedDown(this.storedRequest(leading).overrides) : undefined;
-      const stored: StoredRequest = {
+      const base: StoredRequest = {
         role,
         overrides,
         narrowOnly,
@@ -825,6 +868,11 @@ export class Workspace {
         ...(inherited ? { inherited } : {}),
         ...(step ? { step: true as const } : {}),
       };
+      const stored = withCodeMode(
+        base,
+        profile.codeMode === true,
+        this.codeModeAuto(config, profile, base),
+      );
       const session = this.resolve(name, this.sessionRequest(config, stored));
       // Kept as decided now: a later change of the role's file does not turn a session that
       // leads a part, with agents of its own, into one that does not, or the other way.
@@ -2195,6 +2243,9 @@ export class Workspace {
       this.emit({ type: "turn_ended", agentId: row.id });
       const start = this.turns.get(row.id);
       this.turns.delete(row.id);
+      // Only a turn with a known start is counted: one that was interrupted has no `Stop`
+      // (docs/spikes.md, S21), and its start is replaced by the next prompt's.
+      if (start) store.addTurn(row.id, now - start.at);
       void this.tellTurn(row, start, snippet(reply) ?? undefined, now);
     }
     if (request.event === "PreToolUse" && typeof input.tool_name === "string") {
@@ -2662,6 +2713,7 @@ export class Workspace {
       inherited: stored.inherited,
       lead: stored.lead,
       step: stored.step,
+      codeModeAuto: stored.codeModeAuto,
       roleRun: stored.role ? this.roleRun()[stored.role] : undefined,
       agent,
     };
@@ -2670,7 +2722,18 @@ export class Workspace {
   /** What a session of that role would be started with now, with these values on top. */
   async preview(role: string | undefined, overrides: Capabilities): Promise<ResolvedSession> {
     const config = await this.deps.loadConfig();
-    return resolveSession(this.sessionRequest(config, { role, overrides }), this.roleContext());
+    const asked: StoredRequest = { role, overrides };
+    // With the profile it would run under: an agent in Code Mode is started in `auto`.
+    let auto = false;
+    try {
+      auto = this.codeModeAuto(config, this.profileOf(config, asked), asked);
+    } catch {
+      // A profile that does not exist is told when the session is started.
+    }
+    return resolveSession(
+      this.sessionRequest(config, withCodeMode(asked, false, auto)),
+      this.roleContext(),
+    );
   }
 
   private storedRequest(row: { id: string; kind: AgentKind; role: string | null }): StoredRequest {
@@ -2972,6 +3035,83 @@ export class Workspace {
     });
   }
 
+  /** Whether the workspace's sessions run in Code Mode, and what decides it. */
+  async codeModeInfo(): Promise<CodeModeInfo> {
+    const config = await this.deps.loadConfig();
+    const workspaceProfile = this.deps.store.getMeta(META_PROFILE) ?? undefined;
+    let profile: ResolvedProfile | null = null;
+    try {
+      profile = resolveProfile(config, { workspaceProfile }, this.env);
+    } catch {
+      // A profile that is gone decides nothing; what is wrong with it is told at a start.
+    }
+    const own = profile ? config.profiles[profile.name]?.code_mode : undefined;
+    const main = (await this.snapshot()).main;
+    return {
+      on: profile?.codeMode === true,
+      auto: !profile?.keepModes,
+      project: ownMain("project", this.roleContext()).code_mode !== undefined,
+      ...(profile && own !== undefined ? { profile: profile.name } : {}),
+      ...(main ? { main: this.storedRequest(main).codeMode === true } : {}),
+    };
+  }
+
+  /**
+   * The switch of Code Mode: `[main] code_mode` and `code_mode_auto` in the personal config. No
+   * session is restarted for it. The Claude command decides the mode when a conversation
+   * begins and keeps it (docs/spikes.md, S24), so a restart that continues one changes
+   * nothing: the agents started from now on take it, and the main session with a new
+   * conversation (`freshMain`).
+   */
+  async setCodeMode(request: CodeModeRequest): Promise<CodeModeInfo> {
+    return this.serial(async () => {
+      const ctx = this.roleContext();
+      const info = await this.codeModeInfo();
+      const project = ownMain("project", ctx);
+      const changes: MainChanges = {};
+      if (request.on !== undefined && request.on !== info.on) {
+        if (info.profile) {
+          throw new WorkspaceError(
+            `The profile "${info.profile}" sets code_mode itself ([profiles.${info.profile}] in config.toml), which wins. Change it there.`,
+          );
+        }
+        if (info.project) {
+          throw new WorkspaceError(
+            "Code Mode is set in the project's config.toml ([main] code_mode), which wins over your personal one. Change it there.",
+          );
+        }
+        // Absent means off, so turning it off takes the line out.
+        changes.code_mode = request.on ? true : null;
+      }
+      if (request.auto !== undefined && request.auto !== info.auto) {
+        if (project.code_mode_auto !== undefined) {
+          throw new WorkspaceError(
+            "The project's config.toml sets [main] code_mode_auto, which wins over your personal one. Change it there.",
+          );
+        }
+        // Absent means on.
+        changes.code_mode_auto = request.auto ? null : false;
+      }
+      if (Object.keys(changes).length > 0) {
+        saveMain(changes, "code mode switch", "user", ctx, new Date(this.now()));
+      }
+      return this.codeModeInfo();
+    });
+  }
+
+  /**
+   * Starts the main session over in its pane with a new conversation: the one way a running
+   * main session takes a changed Code Mode. What was said so far is not in the new one, and
+   * whatever it is doing is interrupted; the agents are left as they are.
+   */
+  async freshMain(): Promise<{ ok: true }> {
+    return this.serial(async () => {
+      const state = await this.requireUp();
+      await this.restartNow(state.main.id, true);
+      return { ok: true as const };
+    });
+  }
+
   async saveTools(request: ToolsSaveRequest): Promise<ToolsSaveResult> {
     return this.serial(async () => {
       const state = await this.requireUp();
@@ -3218,6 +3358,22 @@ export class Workspace {
     return "restarted";
   }
 
+  /**
+   * Whether a session started with this profile runs in `auto` because of the profile's Code
+   * Mode. Never the main session, which has the user to answer it. And never because a session
+   * named the profile for an agent it starts: such a start may only take away (`narrowOnly`),
+   * so the profile the agent would have had anyway has to say the same.
+   */
+  private codeModeAuto(config: Config, profile: ResolvedProfile, stored: StoredRequest): boolean {
+    if (stored.main || !autoByCodeMode(profile)) return false;
+    if (!stored.narrowOnly || stored.profile === undefined) return true;
+    try {
+      return autoByCodeMode(this.profileOf(config, { ...stored, profile: undefined }));
+    } catch {
+      return false;
+    }
+  }
+
   private profileOf(config: Config, stored: StoredRequest): ResolvedProfile {
     return resolveProfile(
       config,
@@ -3234,23 +3390,32 @@ export class Workspace {
 
   /**
    * Starts a session again in its own pane, from the files as they are now and with the same
-   * conversation. It keeps its id, its name and its place. Called inside the queue.
+   * conversation, or with a new one when `fresh` asks for that. It keeps its id, its name and
+   * its place. Called inside the queue.
    */
-  private async restartNow(agentId: string): Promise<void> {
+  private async restartNow(agentId: string, fresh = false): Promise<void> {
     const { store } = this.deps;
     const row = store.getRunning(agentId);
     if (!row) return;
     this.leading.delete(agentId);
     const config = await this.deps.loadConfig();
     const stored = this.storedRequest(row);
-    const profile = this.profileOf(config, stored);
-    const session = this.resolve(
-      row.name,
-      this.sessionRequest(config, stored, this.agentOverrides(agentId)),
-    );
     // A session that never had a prompt has no conversation to resume, and the Claude command
     // exits when asked to. It is started afresh under a new session id instead.
-    const resume = store.hadTurn(agentId);
+    const resume = !fresh && store.hadTurn(agentId);
+    const found = this.profileOf(config, stored);
+    const profile = resume ? continuedWith(found, stored.codeMode === true) : found;
+    // The mode is the conversation's when it goes on and the profile's when a new one begins,
+    // and the `auto` that comes with it follows the mode the session will be in.
+    const next = withCodeMode(
+      stored,
+      profile.codeMode === true,
+      this.codeModeAuto(config, profile, stored),
+    );
+    const session = this.resolve(
+      row.name,
+      this.sessionRequest(config, next, this.agentOverrides(agentId)),
+    );
     const sessionId = resume ? row.sessionId : this.newId();
     const launch = this.deps.provider.buildLaunch({
       profile,
@@ -3279,7 +3444,14 @@ export class Workspace {
     });
     // Only now: a restart that could not be made stays pending and is tried at the next turn end.
     store.setPendingRestart(agentId, false);
-    if (!resume) store.setSessionId(agentId, sessionId);
+    if (!resume) {
+      store.setSessionId(agentId, sessionId);
+      // The new conversation has had no prompt, so the next restart has nothing to continue.
+      store.setHadTurn(agentId, false);
+    }
+    if (JSON.stringify(next) !== JSON.stringify(stored)) {
+      store.setRequest(agentId, JSON.stringify(next));
+    }
     store.setLaunch(agentId, JSON.stringify(session));
     store.setRoleSource(agentId, this.roleSource(row.role));
     this.setBlocks(agentId, []);
@@ -3518,6 +3690,7 @@ export class Workspace {
         workflowGuide,
         skillGuide,
         ...(step ? { step } : {}),
+        ...(profile.codeMode ? { codeMode: true } : {}),
       }),
     );
     // Read by the session's hook on every call of the Skill tool (`skillVerdict`).

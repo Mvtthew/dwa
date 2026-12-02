@@ -9,6 +9,7 @@ import type {
 } from "../shared/protocol.ts";
 import {
   type CapsRequest,
+  type CodeModeRequest,
   type CostLimitsRequest,
   FEED_CLEAR_SCOPES,
   type FixDecision,
@@ -227,6 +228,12 @@ export function startServer(options: ServerOptions) {
         return json(await workspace.logoInfo());
       case "POST /logo":
         return json(await workspace.setLogo(await body<LogoRequest>(request)));
+      case "GET /main/code-mode":
+        return json(await workspace.codeModeInfo());
+      case "POST /main/code-mode":
+        return json(await workspace.setCodeMode(await body<CodeModeRequest>(request)));
+      case "POST /main/fresh":
+        return json(await workspace.freshMain());
       case "GET /main/leader":
         return json(await workspace.leaderInfo());
       case "POST /main/leader":

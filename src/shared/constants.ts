@@ -27,6 +27,8 @@ export const MIN_TMUX_VERSION = "3.7";
 
 /** Cross-session messaging (ListAgents / SendMessage, inbox socket) needs this Claude Code version. */
 export const MIN_CLAUDE_VERSION = "2.1.224";
+/** The first version of the Claude command with Code Mode, which a profile's `code_mode` needs. */
+export const MIN_CODE_MODE_VERSION = "2.1.323";
 
 /** OpenTUI requires this Bun version. */
 export const MIN_BUN_VERSION = "1.3.14";

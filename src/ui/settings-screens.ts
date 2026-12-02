@@ -1,5 +1,6 @@
-// The settings of the workspace itself, as wizard screens: the page of notifications, and the
-// way to the settings that have a screen of their own. Pure data: no terminal code.
+// The settings of the workspace itself, as wizard screens: the page of notifications, the
+// switch of Code Mode, and the way to the settings that have a screen of their own. Pure data:
+// no terminal code.
 
 import { APP_NAME } from "../shared/constants.ts";
 import {
@@ -15,6 +16,8 @@ import {
   USAGE_PERCENT_RANGE,
 } from "../shared/notify.ts";
 import type {
+  CodeModeInfo,
+  CodeModeRequest,
   NotificationsInfo,
   NotificationsRequest,
   NotificationsTestResult,
@@ -213,6 +216,130 @@ export async function notificationsScreen(api: WizardApi): Promise<Screen> {
   return notificationsFrom(api, await api.call<NotificationsInfo>("GET", "/notifications"));
 }
 
+const back: Row = { kind: "button", label: "Back", run: () => ({ back: true }) };
+
+/** Asks before the main session's conversation is ended for a new one. */
+function freshMainScreen(api: WizardApi, on: boolean): Screen {
+  return {
+    title: "Start the main session over?",
+    rows: [
+      {
+        kind: "note",
+        tone: "attention",
+        text: "This ends the main session's conversation. It starts a new one in the same pane,\nwithout what was said so far, and whatever it is doing right now is interrupted.\nThe agents that run are not touched and keep the mode they have.",
+      },
+      {
+        kind: "button",
+        label: "Start it over now",
+        run: async () => {
+          await api.call("POST", "/main/fresh");
+          return {
+            to: {
+              title: `Code Mode: ${on ? "on" : "off"}`,
+              rows: [
+                {
+                  kind: "note",
+                  text: `The main session was started over with a new conversation, ${on ? "in Code Mode" : "without Code Mode"}.`,
+                },
+                close,
+              ],
+            },
+          };
+        },
+      },
+      back,
+    ],
+  };
+}
+
+function codeModeFrom(api: WizardApi, info: CodeModeInfo, saved?: string): Screen {
+  const send = async (request: CodeModeRequest, said: string): Promise<Outcome> => {
+    const next = await api.call<CodeModeInfo>("POST", "/main/code-mode", request);
+    return { replace: codeModeFrom(api, next, said) };
+  };
+  const rows: Row[] = [
+    {
+      kind: "note",
+      text: "In the Claude command's experimental Code Mode a session writes scripts that call its\ntools, so many calls take one request. It pays where a session would make many calls of\nits own; compare with `dwa cost --by profile`.",
+    },
+  ];
+  if (saved) rows.push({ kind: "note", tone: "good", text: saved });
+  if (info.profile) {
+    rows.push({
+      kind: "note",
+      tone: "attention",
+      text: `The profile "${info.profile}" sets code_mode itself, which wins over this switch.\nChange it in config.toml ([profiles.${info.profile}]).`,
+    });
+  } else if (info.project) {
+    rows.push({
+      kind: "note",
+      tone: "attention",
+      text: "The project's .dwa/config.toml sets this ([main] code_mode), which wins over your\npersonal setting. Change it there.",
+    });
+  } else {
+    rows.push(
+      {
+        kind: "note",
+        text: info.on
+          ? "The setting is yours, for every project ([main] code_mode in your personal config.toml)."
+          : "The setting is yours, for every project ([main] code_mode in your personal config.toml).\nThe Claude command asks once to confirm Code Mode: start it by hand with\nCLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 before you turn this on.",
+      },
+      {
+        kind: "button",
+        label: info.on ? "Turn Code Mode off" : "Turn Code Mode on",
+        tone: "good",
+        run: () =>
+          send(
+            { on: !info.on },
+            `Saved in your personal config. No session was restarted: a conversation keeps the mode\nit began in. The agents started from now on run ${info.on ? "without" : "in"} Code Mode.`,
+          ),
+      },
+    );
+  }
+  if (info.on) {
+    rows.push(
+      {
+        kind: "note",
+        text: info.auto
+          ? "Agents in Code Mode run in the auto permission mode, whatever their role says: a\npermission prompt holds up a whole script. The main session keeps its own mode."
+          : 'Agents in Code Mode keep the permission mode of their role. A permission prompt holds\nup a whole script, and a "No" ends it.',
+      },
+      {
+        kind: "button",
+        label: info.auto
+          ? "Let agents keep their roles' permission modes"
+          : "Run agents in auto mode",
+        run: () =>
+          send(
+            { auto: !info.auto },
+            "Saved in your personal config. It holds for the agents started from now on.",
+          ),
+      },
+    );
+  }
+  if (info.main !== undefined && info.main !== info.on) {
+    rows.push(
+      {
+        kind: "note",
+        tone: "attention",
+        text: `The main session runs ${info.main ? "in" : "without"} Code Mode and keeps that for as long as its conversation\nlasts. It takes the new mode with a new conversation.`,
+      },
+      {
+        kind: "button",
+        label: "Start the main session over…",
+        run: () => ({ to: freshMainScreen(api, info.on) }),
+      },
+    );
+  }
+  rows.push(close);
+  return { title: `Code Mode: ${info.on ? "on" : "off"}`, rows };
+}
+
+/** Whether the workspace's sessions run in the Claude command's Code Mode. */
+export async function codeModeScreen(api: WizardApi): Promise<Screen> {
+  return codeModeFrom(api, await api.call<CodeModeInfo>("GET", "/main/code-mode"));
+}
+
 /** The settings of the workspace: one door to the screens that hold them. */
 export function settingsScreen(api: WizardApi): Screen {
   return {
@@ -229,6 +356,12 @@ export function settingsScreen(api: WizardApi): Screen {
         label: "Leader mode…",
         hint: "whether the main session hands work to agents",
         run: async () => ({ to: await leaderScreen(api) }),
+      },
+      {
+        kind: "button",
+        label: "Code Mode…",
+        hint: "whether sessions write scripts that call their tools (experimental)",
+        run: async () => ({ to: await codeModeScreen(api) }),
       },
       {
         kind: "button",

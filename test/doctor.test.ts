@@ -29,6 +29,25 @@ describe("runChecks", () => {
     expect(claude?.detail).toContain("2.1.224");
   });
 
+  test("a profile with Code Mode needs a command that has it", async () => {
+    const check = async (version: string) => {
+      const results = await runChecks({
+        bunVersion: "1.4.3",
+        claudeCommands: ["/bin/claude_me"],
+        codeModeCommands: ["/bin/claude_me"],
+        run: fakeRun({ tmux: "tmux 3.8", "/bin/claude_me": version }),
+      });
+      return results.at(-1);
+    };
+    expect(await check("2.1.334 (Claude Code)")).toMatchObject({
+      name: "code mode (/bin/claude_me)",
+      ok: true,
+    });
+    const old = await check("2.1.300 (Claude Code)");
+    expect(old?.ok).toBe(false);
+    expect(old?.detail).toContain("2.1.323");
+  });
+
   test("checks every configured Claude command", async () => {
     const results = await runChecks({
       bunVersion: "1.4.3",

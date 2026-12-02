@@ -27,6 +27,7 @@ export function sessionPrompt(
   const parts = [
     workspacePrompt(name, hasAgent, leads, reports, spawns, spawns, extras.step === true),
   ];
+  if (extras.codeMode) parts.push(codeModePrompt());
   if (leader) parts.push(leaderPrompt());
   if (session.lead) parts.push(leadPrompt());
   if (session.prompt) {
@@ -37,6 +38,19 @@ export function sessionPrompt(
   if (extras.workflowGuide) parts.push(extras.workflowGuide);
   if (extras.skillGuide) parts.push(extras.skillGuide);
   return parts.join("\n\n");
+}
+
+/**
+ * What a session in the Claude command's Code Mode has to know about waiting. There every tool
+ * is called from a script, a script is stopped after ten minutes, and `ask` and `wait_for`
+ * wait for as long as it takes: the call is cut off, the script gets no result, and what was
+ * waited for arrives as a message all the same. Only such a session is sent this. See
+ * docs/spikes.md (S24).
+ */
+export function codeModePrompt(): string {
+  return `# Waiting in a script
+
+A script of yours is stopped after ten minutes, whatever it is doing. A call that waits (\`ask\`, \`wait_for\`) can take longer, so make it the only call of its script. When it is cut off, nothing is lost. After \`wait_for\`, call it again. After \`ask\`, do not ask again: the question stays open and its answer reaches you as a message, so go on with other work or end your turn.`;
 }
 
 /**

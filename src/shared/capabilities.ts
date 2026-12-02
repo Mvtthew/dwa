@@ -25,6 +25,13 @@ export type PermissionMode = (typeof PERMISSION_MODES)[number];
 export const SUBAGENT_TOOLS: readonly string[] = ["Agent", "Workflow"];
 
 /**
+ * The tool the scripts of the Claude command's Code Mode run in, and the only tool the model
+ * of such a session calls itself. It is no tool of a role: the launch adds it for a session
+ * whose profile has `code_mode`. See docs/spikes.md (S24).
+ */
+export const CODE_MODE_TOOL = "REPL";
+
+/**
  * Built-in skills that start a subagent of their own through the `Skill` tool, so taking
  * `SUBAGENT_TOOLS` away does not stop them: the Claude command runs them as a background fork
  * (docs/spikes.md, S5, "Problems found"). Switched off with the tools, by the Claude command's own ids.

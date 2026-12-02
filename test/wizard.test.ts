@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { TextAttributes } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import type { AgentInfo, WorkflowRunInfo, WorkspaceState } from "../src/shared/protocol.ts";
+import { codeModeScreen, settingsScreen } from "../src/ui/settings-screens.ts";
 import { leaderScreen } from "../src/ui/tool-screens.ts";
 import { createWizard, type Row, type Screen } from "../src/ui/wizard.ts";
 import {
@@ -366,6 +367,62 @@ describe("the menu", () => {
     const menu = await menuScreen(api);
     expect((await next(menu, "Start an agent…")).title).toBe("Start an agent");
     expect((await next(menu, "Workflows…")).title).toBe("Workflows");
+  });
+
+  describe("the Code Mode switch", () => {
+    test("saves without a restart, then offers the main session a new conversation", async () => {
+      const sent: unknown[] = [];
+      let info = { on: false, auto: true, project: false, main: false };
+      const { api, calls } = fakeApi({
+        "/main/code-mode": (body) => {
+          if (Object.keys(body).length > 0) {
+            sent.push(body);
+            info = { ...info, ...body };
+          }
+          return info;
+        },
+        "/main/fresh": () => ({ ok: true }),
+      });
+      expect((await next(settingsScreen(api), "Code Mode…")).title).toBe("Code Mode: off");
+      const screen = await codeModeScreen(api);
+      expect([...buttons(screen).keys()]).toEqual(["Turn Code Mode on", "Close"]);
+
+      const on = await press(screen, "Turn Code Mode on");
+      if (!("replace" in on)) throw new Error("the screen is not redrawn");
+      expect(on.replace.title).toBe("Code Mode: on");
+      expect(JSON.stringify(on.replace.rows)).toContain("No session was restarted");
+      expect([...buttons(on.replace).keys()]).toEqual([
+        "Turn Code Mode off",
+        "Let agents keep their roles' permission modes",
+        "Start the main session over…",
+        "Close",
+      ]);
+      // The main session's conversation is ended only after a question.
+      const ask = await next(on.replace, "Start the main session over…");
+      expect(calls.some((call) => call.path === "/main/fresh")).toBe(false);
+      expect(JSON.stringify(ask.rows)).toContain("ends the main session's conversation");
+      expect((await next(ask, "Start it over now")).title).toBe("Code Mode: on");
+      expect(calls.at(-1)?.path).toBe("/main/fresh");
+
+      await press(on.replace, "Let agents keep their roles' permission modes");
+      expect(sent).toEqual([{ on: true }, { auto: false }]);
+    });
+
+    test("offers no switch when the project's config or the profile decides", async () => {
+      for (const decided of [{ project: true }, { project: false, profile: "work" }]) {
+        const { api } = fakeApi({
+          "/main/code-mode": () => ({ on: true, auto: true, main: true, ...decided }),
+        });
+        const screen = await codeModeScreen(api);
+        expect([...buttons(screen).keys()]).toEqual([
+          "Let agents keep their roles' permission modes",
+          "Close",
+        ]);
+        expect(JSON.stringify(screen.rows)).toContain(
+          decided.profile ? "[profiles.work]" : "[main] code_mode",
+        );
+      }
+    });
   });
 
   describe("the leader mode switch", () => {

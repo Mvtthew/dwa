@@ -10,12 +10,15 @@ function row(id: string, values: Partial<CostRow> = {}): CostRow {
     name: id,
     role: "developer",
     kind: "agent",
+    profile: "default",
     model: "sonnet",
     effort: "medium",
     spentUsd: 1,
     createdAt: 0,
     endedAt: MINUTE,
     spawnedBy: null,
+    turns: 0,
+    turnMs: 0,
     ...values,
   };
 }
@@ -44,6 +47,9 @@ describe("the cost report", () => {
       medianMs: 4 * MINUTE,
       medianContext: 120_400,
       maxContext: 120_400,
+      turns: 0,
+      turnMs: 0,
+      usdPerTurn: null,
     });
     expect(summary).toMatchObject({ sessions: 6, unknown: 1, totalUsd: 9 });
   });
@@ -60,6 +66,24 @@ describe("the cost report", () => {
       );
     expect(by("model")).toEqual({ opus: 7, sonnet: 2, haiku: 0 });
     expect(by("effort")).toEqual({ medium: 7.5, high: 1.5, low: 0 });
+  });
+
+  test("groups by profile, with the turns, their time and what a turn cost", () => {
+    const rows = [
+      row("p1", { spentUsd: 1, turns: 4, turnMs: 80_000 }),
+      row("p2", { spentUsd: 3, turns: 6, turnMs: 220_000 }),
+      // Without a cost, and from before turns were counted: neither is in the cost of a turn.
+      row("p3", { spentUsd: null, turns: 2, turnMs: 10_000 }),
+      row("p4", { spentUsd: 5 }),
+      row("c1", { profile: "codemode", spentUsd: 0.5, turns: 2, turnMs: 400_000 }),
+    ];
+    const summary = summarizeCosts(rows, "profile", 0);
+    expect(summary.lines.map((line) => line.key)).toEqual(["default", "codemode"]);
+    expect(summary.lines[0]).toMatchObject({ turns: 12, turnMs: 310_000, usdPerTurn: 0.4 });
+    expect(summary.lines[1]).toMatchObject({ turns: 2, turnMs: 400_000, usdPerTurn: 0.25 });
+    const lines = formatCosts(summary).split("\n");
+    expect(lines[1]).toMatch(/^default\s.*\s12\s+26s\s+\$0\.400$/);
+    expect(lines[2]).toMatch(/^codemode\s.*\s2\s+3\.3m\s+\$0\.250$/);
   });
 
   test("a task is a session nobody started with everything under it, however deep", () => {
@@ -84,10 +108,10 @@ describe("the cost report", () => {
     const text = formatCosts(summarizeCosts(ROWS, "role", 10 * MINUTE));
     const lines = text.split("\n");
     expect(lines[0]).toMatch(
-      /^role\s+model\s+sessions\s+cost\s+median\s+time\s+median\s+context\s+max$/,
+      /^role\s+model\s+sessions\s+cost\s+median\s+time\s+median\s+context\s+max\s+turns\s+per turn\s+\$\/turn$/,
     );
     expect(lines[3]).toMatch(
-      /^developer\s+sonnet\s+3 \(1 no cost\)\s+\$2\.00\s+\$1\.00\s+15\.0m\s+4\.0m\s+120k\s+120k$/,
+      /^developer\s+sonnet\s+3 \(1 no cost\)\s+\$2\.00\s+\$1\.00\s+15\.0m\s+4\.0m\s+120k\s+120k\s+0\s+-\s+-$/,
     );
     expect(text).toContain("1 of 6 sessions have no recorded cost");
     expect(formatCosts(summarizeCosts([], "role", 0))).toBe("No sessions in that time.");
@@ -112,7 +136,7 @@ describe("the store's cost rows", () => {
     progress: null,
   });
 
-  test("reads model and effort from the stored launch, spend, end and starter", () => {
+  test("reads model and effort from the stored launch, spend, turns, end and starter", () => {
     const store = new Store(":memory:");
     store.insertAgent(agent("main", 100, "main"));
     store.insertAgent(agent("a", 200));
@@ -123,6 +147,8 @@ describe("the store's cost rows", () => {
     // The fullest it has been stays, whatever is reported after a compaction.
     store.raiseContextPeak("a", 90_000);
     store.raiseContextPeak("a", 40_000);
+    store.addTurn("a", 1500);
+    store.addTurn("a", 2500.4);
     store.markStopped("a", 900);
     expect(store.costRows(100)).toEqual([
       {
@@ -130,6 +156,7 @@ describe("the store's cost rows", () => {
         name: "main",
         role: null,
         kind: "main",
+        profile: "default",
         model: null,
         effort: null,
         spentUsd: null,
@@ -137,12 +164,15 @@ describe("the store's cost rows", () => {
         endedAt: null,
         spawnedBy: null,
         contextPeak: null,
+        turns: 0,
+        turnMs: 0,
       },
       {
         id: "a",
         name: "a",
         role: "developer",
         kind: "agent",
+        profile: "default",
         model: "sonnet",
         effort: "high",
         spentUsd: 1.25,
@@ -150,6 +180,8 @@ describe("the store's cost rows", () => {
         endedAt: 900,
         spawnedBy: "main",
         contextPeak: 90_000,
+        turns: 2,
+        turnMs: 4000,
       },
     ]);
     expect(store.costRows(0)).toHaveLength(3);

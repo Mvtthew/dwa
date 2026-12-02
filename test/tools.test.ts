@@ -28,6 +28,13 @@ describe("toolView", () => {
     expect(view.tools.filter((tool) => tool.on).map((tool) => tool.name)).toEqual(["Bash", "Read"]);
     // A tool the session used is listed although dwa's own list does not have it.
     expect(view.tools.map((tool) => tool.name)).toContain("TodoWrite");
+    // But not the tool of Code Mode, which the launch gives: without it such a session has none.
+    const coded = toolView(
+      { tools: ["Read", "Bash"] },
+      {},
+      { ...sources, seen: [...sources.seen, "REPL"] },
+    );
+    expect(coded.tools.map((tool) => tool.name)).not.toContain("REPL");
     expect(view.origins.tools).toBe("role explore");
   });
 
@@ -292,6 +299,27 @@ describe("layers", () => {
       permission_mode: "role explore",
     });
     expect(caps.model).toBe("opus");
+  });
+
+  test("puts the auto mode of an agent in Code Mode over its role and under what is its own", () => {
+    const mode = (request: object) => {
+      const { caps, origins } = resolveLayers(
+        { config, role: "reviewer", codeModeAuto: true, ...request },
+        ctx,
+      );
+      return [caps.permission_mode, origins.permission_mode];
+    };
+    expect(mode({})).toEqual(["auto", "code mode"]);
+    expect(mode({ codeModeAuto: false })).toEqual(["dontAsk", "role explore"]);
+    expect(mode({ roleRun: { permission_mode: "acceptEdits" } })).toEqual(["acceptEdits", "run"]);
+    expect(mode({ overrides: { permission_mode: "dontAsk" } })).toEqual(["dontAsk", "session"]);
+    expect(mode({ agent: { permission_mode: "manual" } })).toEqual(["manual", "agent"]);
+    // The main session is not an agent, and a session that plans goes on planning.
+    expect(mode({ main: true, role: undefined })[0]).toBeUndefined();
+    const planner = { ...ctx, files: testRoleFiles({ reviewer: 'permission_mode = "plan"\n' }) };
+    expect(
+      resolveLayers({ config, role: "reviewer", codeModeAuto: true }, planner).caps.permission_mode,
+    ).toBe("plan");
   });
 
   test("lays the run's role values under the session's own, and the agent's on top", () => {

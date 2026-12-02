@@ -39,6 +39,18 @@ const ProfileSchema = z.strictObject({
    * the personal `CLAUDE.md` in it out of sessions; nothing is written there.
    */
   config_dir: z.string().min(1).optional(),
+  /**
+   * Starts the sessions of this profile in the Claude command's experimental Code Mode: the
+   * model writes scripts that call its tools instead of calling them one by one. It belongs to
+   * a profile, not a role, because it is a way of starting the command that may change or go
+   * with any release of it. See docs/spikes.md (S24).
+   */
+  code_mode: z.boolean().optional(),
+  /**
+   * With `code_mode`: whether the agents of the profile run in the `auto` permission mode
+   * whatever their role says. On unless this says false. See `codeModeAuto` in roles.ts.
+   */
+  code_mode_auto: z.boolean().optional(),
 });
 
 const KeysSchema = z.strictObject({
@@ -94,6 +106,14 @@ const MainSchema = z.strictObject({
    * spent that much since the main session began. A warning only: nothing is stopped.
    */
   cost_limits: z.array(z.number().positive().max(100000)).max(MAX_COST_LIMITS).optional(),
+  /**
+   * The sessions of the workspace run in the Claude command's experimental Code Mode, and
+   * whether its agents then run in the `auto` permission mode (on unless false). For every
+   * profile that does not say so itself (`[profiles.X] code_mode`, `code_mode_auto`). This is
+   * what the switch in the settings writes.
+   */
+  code_mode: z.boolean().optional(),
+  code_mode_auto: z.boolean().optional(),
 });
 
 /**
@@ -251,6 +271,10 @@ export interface ResolvedProfile {
   env: Record<string, string>;
   /** The profile's `config_dir`, expanded; absent when it is not set. */
   configDir?: string;
+  /** The profile's `code_mode`, or `[main]`'s for a profile that has none; present only when it is on. */
+  codeMode?: true;
+  /** The profile's `code_mode_auto = false`: its agents keep their roles' permission modes. Present only then. */
+  keepModes?: true;
 }
 
 export const EMPTY_CONFIG: Config = {
@@ -347,6 +371,13 @@ export function resolveProfile(
   selection: ProfileSelection = {},
   env: Env = process.env,
 ): ResolvedProfile {
+  // What a profile says about Code Mode itself wins over `[main]`, which is for all of them.
+  const codeMode = (own: { code_mode?: boolean; code_mode_auto?: boolean } = {}) => ({
+    ...((own.code_mode ?? config.main.code_mode) ? { codeMode: true as const } : {}),
+    ...((own.code_mode_auto ?? config.main.code_mode_auto) === false
+      ? { keepModes: true as const }
+      : {}),
+  });
   const named = (name: string): ResolvedProfile => {
     const profile = config.profiles[name];
     if (!profile) {
@@ -359,15 +390,18 @@ export function resolveProfile(
       args: profile.args,
       env: profile.env,
       configDir: profile.config_dir ? expandPath(profile.config_dir, env) : undefined,
+      ...codeMode(profile),
     };
   };
 
   if (selection.agentProfile) return named(selection.agentProfile);
   if (selection.workspaceProfile) return named(selection.workspaceProfile);
   const override = env[CLAUDE_COMMAND_ENV];
-  if (override) return { name: "env", command: expandPath(override, env), args: [], env: {} };
+  if (override) {
+    return { name: "env", command: expandPath(override, env), args: [], env: {}, ...codeMode() };
+  }
   if (config.default_profile) return named(config.default_profile);
-  return { name: "default", command: DEFAULT_CLAUDE_COMMAND, args: [], env: {} };
+  return { name: "default", command: DEFAULT_CLAUDE_COMMAND, args: [], env: {}, ...codeMode() };
 }
 
 /** Every distinct command a workspace might launch, for `dwa doctor`. */

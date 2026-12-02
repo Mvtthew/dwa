@@ -1474,6 +1474,149 @@ skills = ["review", "house-style"]
     expect(command(byRole)).toBe("/bin/claude_work");
   });
 
+  test("a conversation keeps the mode it began in, and a new one takes its profile's", async () => {
+    const codeMode = (me: boolean, work: boolean) => {
+      config = {
+        ...config,
+        profiles: {
+          me: { command: "/bin/claude_me", args: [], env: {}, code_mode: me },
+          work: { command: "/bin/claude_work", args: [], env: {}, code_mode: work },
+        },
+      };
+    };
+    const pane = (agent: { paneId: string }) => tmux.panes.get(agent.paneId);
+    const mode = (agent: { paneId: string }) => pane(agent)?.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+    const tools = (agent: { paneId: string }) => {
+      const argv = pane(agent)?.argv ?? [];
+      return argv[argv.indexOf("--tools") + 1]?.split(",") ?? [];
+    };
+    const turn = (agent: { id: string }) => {
+      workspace.hook({ agentId: agent.id, event: "UserPromptSubmit", input: {} });
+      workspace.hook({ agentId: agent.id, event: "Stop", input: {} });
+    };
+
+    codeMode(false, true);
+    await workspace.up();
+    const coded = await workspace.spawn({ name: "coded", profile: "work" });
+    const plain = await workspace.spawn({ name: "plain" });
+    const fresh = await workspace.spawn({ name: "fresh" });
+    expect([mode(coded), mode(plain), mode(fresh)]).toEqual(["1", undefined, undefined]);
+    expect(tools(coded)).toContain("REPL");
+    expect(tools(plain)).not.toContain("REPL");
+    // Only a session in Code Mode is told what a script does to a wait.
+    const prompt = (agent: { id: string }) =>
+      files.get(`/project/.dwa/run/agents/${agent.id}/prompt.md`) ?? "";
+    expect(prompt(coded)).toContain("# Waiting in a script");
+    expect(prompt(plain)).not.toContain("# Waiting in a script");
+
+    // The profiles change places. A conversation is continued as it began: the Claude command
+    // refuses to continue one of Code Mode without it.
+    turn(coded);
+    turn(plain);
+    codeMode(true, false);
+    for (const agent of [coded, plain, fresh]) {
+      expect(await workspace.restart(agent.name)).toBe("restarted");
+    }
+    expect(pane(coded)?.argv).toContain("--resume");
+    expect([mode(coded), mode(plain)]).toEqual(["1", undefined]);
+    expect(tools(coded)).toContain("REPL");
+    expect(tools(plain)).not.toContain("REPL");
+    // One without a conversation starts a new one, in the mode of its profile as it is now,
+    // and that is then what it keeps.
+    expect(pane(fresh)?.argv).not.toContain("--resume");
+    expect(mode(fresh)).toBe("1");
+    turn(fresh);
+    codeMode(false, false);
+    expect(await workspace.restart(fresh.name)).toBe("restarted");
+    expect(mode(fresh)).toBe("1");
+  });
+
+  test("an agent of a profile in Code Mode runs in auto unless something of its own says otherwise", async () => {
+    const profiles = (auto?: boolean) => {
+      config = {
+        ...config,
+        profiles: {
+          me: { command: "/bin/claude_me", args: [], env: {} },
+          code: { command: "/bin/claude_code", args: [], env: {}, code_mode: true },
+          kept: {
+            command: "/bin/claude_kept",
+            args: [],
+            env: {},
+            code_mode: true,
+            code_mode_auto: auto ?? false,
+          },
+        },
+      };
+    };
+    roles = {
+      main: 'permission_mode = "acceptEdits"',
+      reader: 'permission_mode = "dontAsk"\ntools = ["Read", "Bash"]',
+      planner: 'permission_mode = "plan"',
+    };
+    const pane = (agent: { paneId: string }) => tmux.panes.get(agent.paneId);
+    const mode = (agent: { paneId: string }) => {
+      const argv = pane(agent)?.argv ?? [];
+      return argv[argv.indexOf("--permission-mode") + 1];
+    };
+    const coded = (agent: { paneId: string }) =>
+      pane(agent)?.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE === "1";
+
+    profiles();
+    await workspace.up({ profile: "code" });
+    // The main session has the user to answer it and keeps its own mode.
+    const main = store.getRunning("id-1");
+    expect(main && [coded(main), mode(main)]).toEqual([true, "acceptEdits"]);
+    const reader = await workspace.spawn({ name: "reader", role: "reader" });
+    expect([coded(reader), mode(reader)]).toEqual([true, "auto"]);
+    // A session that only plans goes on planning.
+    expect(mode(await workspace.spawn({ role: "planner" }))).toBe("plan");
+    // What a session is given at its start is its own, and so is what its profile says.
+    expect(mode(await workspace.spawn({ role: "reader", permission_mode: "dontAsk" }))).toBe(
+      "dontAsk",
+    );
+    const kept = await workspace.spawn({ name: "kept", role: "reader", profile: "kept" });
+    expect([coded(kept), mode(kept)]).toEqual([true, "dontAsk"]);
+    const plain = await workspace.spawn({ role: "reader", profile: "me" });
+    expect([coded(plain), mode(plain)]).toEqual([false, "dontAsk"]);
+
+    // A restart finds it again from the profile as it is now.
+    workspace.hook({ agentId: kept.id, event: "UserPromptSubmit", input: {} });
+    workspace.hook({ agentId: kept.id, event: "Stop", input: {} });
+    profiles(true);
+    expect(await workspace.restart(kept.name)).toBe("restarted");
+    expect([coded(kept), mode(kept)]).toEqual([true, "auto"]);
+    expect(await workspace.restart(reader.name)).toBe("restarted");
+    expect(mode(reader)).toBe("auto");
+  });
+
+  test("a session that names a Code Mode profile for its agent does not widen the agent's mode", async () => {
+    config = {
+      ...config,
+      profiles: {
+        me: { command: "/bin/claude_me", args: [], env: {} },
+        code: { command: "/bin/claude_code", args: [], env: {}, code_mode: true },
+      },
+    };
+    roles = {
+      reader: 'permission_mode = "dontAsk"\ntools = ["Read", "Bash"]',
+      coder: 'permission_mode = "dontAsk"\nprofile = "code"',
+    };
+    const pane = (agent: { paneId: string }) => tmux.panes.get(agent.paneId);
+    const mode = (agent: { paneId: string }) => {
+      const argv = pane(agent)?.argv ?? [];
+      return argv[argv.indexOf("--permission-mode") + 1];
+    };
+    await workspace.up();
+    const from = { from: "id-1", narrowOnly: true };
+    const named = await workspace.spawn({ role: "reader", profile: "code", ...from });
+    expect(pane(named)?.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("1");
+    expect(mode(named)).toBe("dontAsk");
+    // The role's own profile is not the session's choice, and neither is the user's.
+    expect(mode(await workspace.spawn({ role: "coder", ...from }))).toBe("auto");
+    expect(mode(await workspace.spawn({ role: "coder", profile: "code", ...from }))).toBe("auto");
+    expect(mode(await workspace.spawn({ role: "reader", profile: "code" }))).toBe("auto");
+  });
+
   test("a role whose profile is not defined is not offered", async () => {
     roles = {
       main: "role_list = true\nin_role_list = false",
@@ -1658,6 +1801,19 @@ describe("live state", () => {
     expect(await activity()).toEqual(["error", "Login expired"]);
 
     expect(store.recentEvents(2).map((event) => event.event)).toEqual(["StopFailure", "Stop"]);
+
+    // The turn that ended is counted; a second `Stop` without a prompt before it is not, and
+    // neither is a turn that failed.
+    const turns = () => store.costRows(0).find((row) => row.id === agent.id)?.turns;
+    expect(turns()).toBe(1);
+    send("Stop");
+    send("UserPromptSubmit");
+    send("StopFailure", { error: "Login expired" });
+    send("Stop");
+    expect(turns()).toBe(1);
+    send("UserPromptSubmit");
+    send("Stop");
+    expect(turns()).toBe(2);
   });
 
   test("a session that waits for the user or whose turn failed is told of once", async () => {

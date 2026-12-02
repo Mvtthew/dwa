@@ -1,4 +1,4 @@
-import { OFF_BUILTIN_PLUGINS } from "../../shared/capabilities.ts";
+import { CODE_MODE_TOOL, OFF_BUILTIN_PLUGINS } from "../../shared/capabilities.ts";
 import { APP_NAME } from "../../shared/constants.ts";
 import type { ResolvedSession } from "../../shared/roles.ts";
 import type {
@@ -41,6 +41,15 @@ const QUIET_ENV = {
   CLAUDE_CODE_HIDE_CWD: "1",
 };
 
+/**
+ * The Claude command's experimental Code Mode, for the sessions of a profile with `code_mode`.
+ * It is switched on by the environment alone, and only for a session that has the tool its
+ * scripts run in. A restart needs both again, or the command refuses to continue the
+ * conversation; it gets them, because a restart resolves the profile anew. See docs/spikes.md
+ * (S24).
+ */
+const CODE_MODE_ENV = { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" };
+
 /** Hook events dwa listens to. `reduceHook` in src/daemon/activity.ts gives them meaning. */
 export const HOOK_EVENTS = [
   "SessionStart",
@@ -73,7 +82,8 @@ export function buildClaudeLaunch(request: LaunchRequest): Launch {
     "project,local",
   ];
   // These two take a list of values, so they come before an option that ends the list.
-  if (session.tools) argv.push("--tools", allowedTools(session).join(","));
+  const codeMode = request.profile.codeMode === true;
+  if (session.tools) argv.push("--tools", allowedTools(session, codeMode).join(","));
   if (session.denyTools.length > 0) argv.push("--disallowedTools", session.denyTools.join(","));
   // A restart continues the conversation. The session id cannot be given next to it, and
   // without the snapshot switch the system prompt of the first start would be used again,
@@ -96,7 +106,15 @@ export function buildClaudeLaunch(request: LaunchRequest): Launch {
   // No first prompt here: one given as an argument is taken before the MCP servers have
   // connected, and the session then starts without the dwa tools (docs/spikes.md, S8). The
   // workspace types the task in once the tools are there (`Workspace.ready`).
-  return { argv, env: { ...NO_TOOL_TIMEOUT_ENV, ...QUIET_ENV, ...request.profile.env } };
+  return {
+    argv,
+    env: {
+      ...NO_TOOL_TIMEOUT_ENV,
+      ...QUIET_ENV,
+      ...(codeMode ? CODE_MODE_ENV : {}),
+      ...request.profile.env,
+    },
+  };
 }
 
 /** Waits for MCP servers that are still connecting; a session with a tool list has it only when named. */
@@ -106,13 +124,17 @@ const WAIT_TOOL = "WaitForMcpServers";
  * The role's allow list, plus the Skill tool when the role lists skills, which need it, and the
  * tool that waits for MCP servers: a server of the role can connect after the first prompt, and
  * without `ToolSearch` this is the only way to get its tools in the same turn (docs/spikes.md, S8).
+ * In Code Mode also the tool the scripts run in: without it in the list the command starts the
+ * session as an ordinary one. It is added here and is no tool of a role, so a profile without
+ * Code Mode sends nothing for it.
  */
-function allowedTools(session: ResolvedSession): string[] {
+function allowedTools(session: ResolvedSession, codeMode: boolean): string[] {
   const tools = session.tools ?? [];
   const needsSkill = (session.skills?.length ?? 0) > 0 && !tools.includes("Skill");
   const extra = [
     ...(needsSkill ? ["Skill"] : []),
     ...(tools.includes(WAIT_TOOL) ? [] : [WAIT_TOOL]),
+    ...(codeMode && !tools.includes(CODE_MODE_TOOL) ? [CODE_MODE_TOOL] : []),
   ];
   return [...tools, ...extra];
 }
