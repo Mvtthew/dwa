@@ -8,6 +8,7 @@ import {
 } from "@opentui/core";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import { fit, type HistoryEntry, historyEntries, historyLine, moveCursor, wrap } from "./model.ts";
+import { paneSlot, type Slot } from "./slot.ts";
 import { createText, type Part, styled } from "./text.ts";
 import { accent, tone } from "./theme.ts";
 
@@ -29,12 +30,16 @@ export interface HistoryView {
 const CLEAR = "clear";
 
 /**
- * The history pane, under the agents pane: the agents that have ended, the newest first, each
+ * The history, under the list of agents: the agents that have ended, the newest first, each
  * with what it cost. The last rows are the chosen one's: the start of what it reported and the
  * keys that act on it. Enter or a click opens the whole report, h takes the one out of the list,
  * c clears the list after asking.
  */
-export function createHistoryView(renderer: CliRenderer, actions: HistoryActions): HistoryView {
+export function createHistoryView(
+  renderer: CliRenderer,
+  actions: HistoryActions,
+  slot: Slot = paneSlot(renderer),
+): HistoryView {
   const root = new BoxRenderable(renderer, {
     id: "history-root",
     flexDirection: "column",
@@ -57,14 +62,14 @@ export function createHistoryView(renderer: CliRenderer, actions: HistoryActions
   root.add(list);
   root.add(new BoxRenderable(renderer, { id: "history-gap", flexGrow: 1, flexShrink: 1 }));
   root.add(footer);
-  renderer.root.add(root);
+  slot.add(root);
 
   let current: HistoryEntry[] = [];
   let nodes: { box: BoxRenderable; text: TextRenderable }[] = [];
   let cursor = 0;
   /** The user was asked whether to clear the list; y does it. */
   let asking = false;
-  const width = () => renderer.width - 2;
+  const width = () => slot.width() - 2;
 
   header.onMouseDown = (event) => {
     if (current.length === 0 || event.x - header.screenX < width() - CLEAR.length) return;
@@ -108,7 +113,7 @@ export function createHistoryView(renderer: CliRenderer, actions: HistoryActions
       if (!node) return;
       node.text.content = styled([
         [
-          index === cursor ? accent("▌") : " ",
+          index !== cursor ? " " : slot.active() ? accent("▌") : dim("│"),
           " ",
           ...historyLine(entry, Math.max(0, width() - 2)).map((seg) =>
             seg.dim ? dim(seg.text) : seg.text,
@@ -118,7 +123,7 @@ export function createHistoryView(renderer: CliRenderer, actions: HistoryActions
     });
     const foot = footerLines();
     // The list has the rows the title and the chosen one's rows leave, and scrolls in them.
-    list.height = Math.max(1, Math.min(current.length, renderer.height - 1 - foot.length));
+    list.height = Math.max(1, Math.min(current.length, slot.height() - 1 - foot.length));
     footer.content = styled(foot);
     const chosen = nodes[cursor];
     if (chosen) list.scrollChildIntoView(chosen.box);
@@ -156,7 +161,7 @@ export function createHistoryView(renderer: CliRenderer, actions: HistoryActions
     paint();
   };
 
-  renderer.keyInput.on("keypress", (key) => {
+  slot.onKey((key) => {
     const entry = current[cursor];
     if (asking) {
       asking = false;

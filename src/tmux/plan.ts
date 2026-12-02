@@ -49,70 +49,6 @@ const SIDE_FLOOR = 10;
 const SHELL_SHARE = 0.25;
 const SHELL_ROWS = { min: 6, max: 15 };
 
-/** The panes of the left column, top to bottom, and how many rows each wants. */
-export interface SideWants {
-  /** The selected session and who waits for the user. */
-  status: number;
-  /** The meters: context, cost, the account's limits. */
-  usage: number;
-  /** The workflow runs in progress. */
-  runs: number;
-  /** The workflow runs that have ended. */
-  runsDone: number;
-  /** The agents that have ended, under the agents pane. */
-  history: number;
-}
-
-/** What the side panes want when nothing is known of their content. */
-export const NO_WANTS: SideWants = { status: 5, usage: 7, runs: 1, runsDone: 1, history: 1 };
-
-/** Rows of the logo's pane: a row for what rises from it, the logo, the version. */
-export const LOGO_ROWS = 7;
-/** Panes of the left column, and the borders between them. */
-const LEFT_PANES = 5;
-/**
- * Where the rows come from when the left column is too short for what its panes want, in this
- * order: the pane (by its place in the column) and how few rows it is left with.
- */
-const GIVE_WAY: ReadonlyArray<readonly [pane: number, floor: number]> = [
-  [3, 2],
-  [4, 1],
-  [2, 2],
-  [3, 1],
-  [2, 1],
-  [1, 1],
-  [0, 1],
-];
-
-/**
- * The rows of the panes of both side columns in a body of `bodyHeight` rows (docs/spikes.md,
- * S18). Left: status, usage, runs, ended runs, logo. Each gets what it wants; rows nobody wants
- * go to the logo's pane, which draws the logo at its bottom, and when there are too few the
- * panes give way in the order of `GIVE_WAY`, none below one row. Right: the history has what it
- * wants up to half of the column, the agents the rest. Null when a column cannot hold its panes.
- */
-export function sideHeights(
-  bodyHeight: number,
-  wants: SideWants,
-): { left: number[]; right: [agents: number, history: number] } | null {
-  const room = bodyHeight - (LEFT_PANES - 1);
-  if (room < LEFT_PANES || bodyHeight < 3) return null;
-  const left = [wants.status, wants.usage, wants.runs, wants.runsDone, LOGO_ROWS].map((rows) =>
-    Math.max(1, Math.round(rows)),
-  );
-  let over = left.reduce((sum, rows) => sum + rows, 0) - room;
-  for (const [pane, floor] of GIVE_WAY) {
-    if (over <= 0) break;
-    const taken = clamp((left[pane] ?? 1) - floor, 0, over);
-    left[pane] = (left[pane] ?? 1) - taken;
-    over -= taken;
-  }
-  if (over < 0) left[LEFT_PANES - 1] = (left[LEFT_PANES - 1] ?? 1) - over;
-  const rightRoom = bodyHeight - 1;
-  const history = clamp(Math.round(wants.history), 1, Math.max(1, Math.floor(rightRoom / 2)));
-  return { left, right: [rightRoom - history, history] };
-}
-
 /** Columns of the borders between the columns: one between each two of them. */
 export const borders = (feed: boolean) => (feed ? 3 : 2);
 
@@ -124,8 +60,6 @@ export interface PlanInput {
   shell: boolean;
   /** Pane ids of the shown agents, in the window's pane order. */
   agents: string[];
-  /** What the panes of the side columns want; `NO_WANTS` without it. */
-  side?: SideWants;
 }
 
 export interface AgentColumn {
@@ -148,10 +82,6 @@ export interface LayoutPlan {
   centre: number;
   /** Rows under the top bar and its border. */
   bodyHeight: number;
-  /** Rows of the left column's panes, top to bottom: status, usage, runs, ended runs, logo. */
-  leftRows: number[];
-  /** Rows of the agents pane and of the history under it. */
-  rightRows: [agents: number, history: number];
   /** Rows of the centre above the shell's row: all of them without a shell. */
   upperHeight: number;
   shellHeight: number | null;
@@ -206,8 +136,6 @@ export function planLayout(input: PlanInput): LayoutPlan | null {
     : null;
   const upperHeight = shellHeight === null ? bodyHeight : bodyHeight - 1 - shellHeight;
   const shown = input.agents.length;
-  const side = sideHeights(bodyHeight, input.side ?? NO_WANTS);
-  if (!side) return null;
 
   const maxColumns = Math.max(
     0,
@@ -221,8 +149,6 @@ export function planLayout(input: PlanInput): LayoutPlan | null {
     feed: input.feed ? sides.feed : null,
     centre,
     bodyHeight,
-    leftRows: side.left,
-    rightRows: side.right,
     upperHeight,
     shellHeight,
   };
@@ -299,23 +225,13 @@ export function planLayout(input: PlanInput): LayoutPlan | null {
 /** The panes of the frame, by tmux pane id. The agents are named by the plan. */
 export interface LayoutPanes {
   top: string;
-  /** The status pane, the first of the left column. */
+  /** The left column: one pane that draws the status, the meters, the runs and the logo. */
   left: string;
-  usage: string;
-  runs: string;
-  runsDone: string;
-  logo: string;
   main: string;
-  /** The agents pane, and the history of ended agents under it. */
+  /** The right column: one pane that draws the agents and the history of ended ones. */
   right: string;
-  history: string;
   feed?: string;
   shell?: string;
-}
-
-/** The panes of the left column, top to bottom. */
-export function leftPanes(panes: LayoutPanes): string[] {
-  return [panes.left, panes.usage, panes.runs, panes.runsDone, panes.logo];
 }
 
 /**
@@ -325,12 +241,11 @@ export function leftPanes(panes: LayoutPanes): string[] {
 export function paneOrder(panes: LayoutPanes, agents: string[]): string[] {
   return [
     panes.top,
-    ...leftPanes(panes),
+    panes.left,
     panes.main,
     ...agents,
     ...(panes.shell ? [panes.shell] : []),
     panes.right,
-    panes.history,
     ...(panes.feed ? [panes.feed] : []),
   ];
 }
@@ -406,16 +321,9 @@ export function layoutString(plan: LayoutPlan, panes: LayoutPanes): string {
     size: plan.bodyHeight,
     dir: "h",
     cells: [
-      group(
-        plan.status,
-        "v",
-        leftPanes(panes).map((pane, index) => ({ size: plan.leftRows[index] ?? 1, pane })),
-      ),
+      { size: plan.status, pane: panes.left },
       ...centre,
-      group(plan.agentsList, "v", [
-        { size: plan.rightRows[0], pane: panes.right },
-        { size: plan.rightRows[1], pane: panes.history },
-      ]),
+      { size: plan.agentsList, pane: panes.right },
       ...(plan.feed !== null && panes.feed ? [{ size: plan.feed, pane: panes.feed }] : []),
     ],
   };

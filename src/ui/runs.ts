@@ -1,6 +1,7 @@
 import { BoxRenderable, bold, type CliRenderer, dim } from "@opentui/core";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import { fit, statusModel, type WorkflowLine } from "./model.ts";
+import { paneSlot, type Slot } from "./slot.ts";
 import { createText, type Part, styled } from "./text.ts";
 import { tone } from "./theme.ts";
 
@@ -54,27 +55,33 @@ export function runLines(run: WorkflowLine, width: number): Part[][] {
 }
 
 /**
- * A pane of workflow runs: the ones in progress, each with its steps, or (`ended`) the ones that
+ * A list of workflow runs: the ones in progress, each with its steps, or (`ended`) the ones that
  * have ended, a line each under a title whose "clear" empties the list. A click on a run or on a
  * step opens that run in the designer.
  */
-export function createRunsView(renderer: CliRenderer, options: RunsOptions): RunsView {
+export function createRunsView(
+  renderer: CliRenderer,
+  options: RunsOptions,
+  slot: Slot = paneSlot(renderer),
+): RunsView {
+  // Both lists may stand in one pane.
+  const id = options.ended ? "runs-done" : "runs";
   const root = new BoxRenderable(renderer, {
-    id: "runs-root",
+    id: `${id}-root`,
     width: "100%",
     height: "100%",
     paddingX: 1,
     overflow: "hidden",
   });
   // Not selectable: its lines are clicked.
-  const text = createText(renderer, "runs-text", undefined, false);
+  const text = createText(renderer, `${id}-text`, undefined, false);
   /** The run a click on a line opens, by line number. */
   const targets = new Map<number, number>();
   let titled = false;
   text.onMouseDown = (event) => {
     const row = event.y - text.screenY;
-    // The pane cuts the text off; a line that is not shown cannot be clicked.
-    if (row < 0 || row >= renderer.height) return;
+    // The text is cut off at the rows it has; a line that is not shown cannot be clicked.
+    if (row < 0 || row >= slot.height()) return;
     if (titled && row === 0) {
       if (event.x - text.screenX >= text.width - CLEAR.length) options.clear();
       return;
@@ -83,13 +90,13 @@ export function createRunsView(renderer: CliRenderer, options: RunsOptions): Run
     if (run !== undefined) options.open(run);
   };
   root.add(text);
-  renderer.root.add(root);
+  slot.add(root);
 
   return {
     update(state, nowMs) {
       const model = statusModel(state, nowMs);
       const runs = options.ended ? model.history : model.workflows;
-      const width = Math.max(10, renderer.width - 2);
+      const width = Math.max(10, slot.width() - 2);
       const lines: Part[][] = [];
       targets.clear();
       titled = options.ended && runs.length > 0;

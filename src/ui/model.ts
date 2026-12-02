@@ -11,9 +11,9 @@ import type {
   WorkflowStepInfo,
   WorkspaceState,
 } from "../shared/protocol.ts";
-import { capabilityLines, type SessionSummary } from "../shared/roles.ts";
+import { capabilityLines, type SessionSummary } from "../shared/session-summary.ts";
 import { SHORTCUT_CATEGORIES, type ShortcutCategory } from "../shared/shortcuts.ts";
-import { BUILTIN_TOOLS } from "../shared/tools.ts";
+import { BUILTIN_TOOLS } from "../shared/tool-names.ts";
 import { buildTree, type TreeNode } from "../shared/tree.ts";
 
 export type Tone = "good" | "muted" | "attention" | "bad";
@@ -603,7 +603,7 @@ export function untilReset(resetsAt: number | null, nowMs: number): string | nul
   return `in ${minutes}m`;
 }
 
-import { ago } from "../shared/tool-usage.ts";
+import { ago } from "../shared/ago.ts";
 
 export { ago };
 

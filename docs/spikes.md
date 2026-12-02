@@ -19,6 +19,7 @@ Experiments run on 2026-11-24 with Claude Code 2.1.331, tmux 3.8, Bun 1.4.3 on m
 | S12   | Does the Claude command's browser integration work under dwa's isolation flags?                   | Yes, with `--chrome` alone. Tools that only look run without an allow rule; tools that act need one in `dontAsk`.     |
 | S13   | Can one generated layout string set every pane of the workspace window at once?                   | Yes, with `select-layout` and the old string format. Cells go by pane order. A resize hook fires once per size.       |
 | S15   | What reaches an isolated session that is in neither its `--tools` list nor its MCP config?        | A built-in plugin's chart tool (1k tokens, removable by id) and, on the larger models, `EndConversation` (1k tokens). |
+| S23   | What does a pane of dwa's own cost in memory?                                                     | About 40 MB each, 14 of them OpenTUI. The count of processes is the cost: one pane a side column.                     |
 
 ## S1. tmux composition
 
@@ -453,6 +454,8 @@ Not tested here: tmux 3.7, and how the titles of one-row panes read on a real te
 
 What dwa does with it: `planLayout` gives both side columns their rows (`sideHeights`), never less than one a pane and always adding up; a new workspace builds the columns by splitting each pane from the one above; a workspace from before gets the panes it lacks by splitting main, across and down in turn.
 
+Since S23 dwa no longer does this: each side column is one pane that draws its parts itself. The findings about layout strings stand.
+
 ## S19. Switching off the Claude command's extras
 
 Run on 2026-12-01 with Claude Code 2.1.333: ten real interactive sessions (`~/claude_me --model haiku`) in a private tmux server (`tmux -L dwa-spike19`), in a scratch project with the S5 isolation flags and `--permission-mode dontAsk`, started with a cleaned environment plus the variable under test. Scripts are in `spikes/s19/`. The question: which switches take away the tips, the suggested prompt, the feedback prompts and the header at the top of a session. This spike is about what a pane shows, so the screen was the measure (`capture-pane`, several times during and after a turn).
@@ -542,3 +545,26 @@ Run on 2026-12-01 on macOS 27.2.1, by hand and through a daemon started alone fo
 
 - The banner belongs to Script Editor: its permission to notify decides whether it is shown, and a click opens it. terminal-notifier is the channel that brings the terminal forward; the bundle it activates is the one of the terminal the daemon was started from (`__CFBundleIdentifier`, else `TERM_PROGRAM`).
 - Open: whether a sequence written straight to a client's tty (`#{client_tty}`) while tmux draws arrives whole in Ghostty, iTerm2 and kitty, and whether a click on such a notification brings the window forward. Until that is watched the terminal channel is off unless switched on.
+
+## S23. What a pane of dwa's own costs in memory
+
+Run on 2026-12-02 on macOS 27.2 (arm64) with Bun 1.4.3 and `@opentui/core` 0.9.9, against a running workspace with a main session and one agent, and with fresh processes that import one layer and then wait (`bun -e`, measured with `footprint` and `ps`). The question: why do the nine panes dwa draws take about 460 MB, and what would bring that down.
+
+| What the process has loaded                       | Physical footprint | RSS      |
+| ------------------------------------------------- | ------------------ | -------- |
+| Bun alone                                         | 4 MB               | 10 MB    |
+| `@opentui/core`, nothing drawn                    | 18 MB              | 45 MB    |
+| `src/ui/model.ts` alone                           | 13 MB              | 29 MB    |
+| OpenTUI and one view (`status.ts` or `agents.ts`) | 25 MB              | 57 MB    |
+| everything a pane loads (`src/ui/main.ts`)        | 28 MB              | 60 MB    |
+| a pane that has run for a while                   | about 40 MB        | 45–62 MB |
+
+- **A pane costs about 40 MB that nothing shares**, whatever it draws: the status pane with five rows of text as much as the agents pane. RSS says more, because it counts the pages of the Bun binary in every process.
+- **OpenTUI is 14 MB of it**, dwa's own shared modules 9 MB, the wizard and designer screens a pane never opens 3 MB, and about 10 MB come while it runs (the renderer's buffers, the state polled twice a second).
+- **`bun --smol` changes nothing** for the import (45 MB RSS with and without).
+- The rest of the workspace for comparison: the daemon 77 MB RSS, a session's `mcp` server and its `mailbox` process about 20 MB each, the Claude command itself 240 to 340 MB.
+- Not measured: a pane drawn without OpenTUI (it could save the 14 MB at most), a compiled binary, and one process drawing into several tmux panes.
+
+What dwa does with it: the number of processes is the cost, so each side column is one pane that draws all of its parts (`src/ui/columns.ts`), four panes of dwa's own instead of nine. The parts keep the rows of S18's stacks (`sideHeights`), now given by the pane itself, and a title row drawn by the pane stands where tmux drew a border.
+
+The panes were then given an entry of their own (`src/ui/panes.ts`) that loads neither the popups' screens nor zod, which alone is 7 MB and came in through three small helpers of `model.ts`. Importing everything a pane loads went from 28 MB to 21 MB of footprint, 3 MB over OpenTUI itself, and in a scratch workspace the four panes came out at 27 to 31 MB each where they were 34 to 38 MB. `test/pane-imports.test.ts` keeps it so.

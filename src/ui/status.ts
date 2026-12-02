@@ -1,6 +1,7 @@
 import { BoxRenderable, bold, type CliRenderer, dim } from "@opentui/core";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import { statusModel } from "./model.ts";
+import { paneSlot, type Slot } from "./slot.ts";
 import { createText, type Part, styled } from "./text.ts";
 import { tone } from "./theme.ts";
 
@@ -10,11 +11,14 @@ export interface StatusView {
 }
 
 /**
- * The status pane, the first of the left column: the selected session with its state, model,
+ * The status, the first part of the left column: the selected session with its state, model,
  * cost and profile, and under them who waits for the user. The meters, the workflow runs and the
- * logo each have a pane of their own under this one.
+ * logo are the parts under this one.
  */
-export function createStatusView(renderer: CliRenderer): StatusView {
+export function createStatusView(
+  renderer: CliRenderer,
+  slot: Slot = paneSlot(renderer),
+): StatusView {
   const root = new BoxRenderable(renderer, {
     id: "status-root",
     width: "100%",
@@ -24,7 +28,7 @@ export function createStatusView(renderer: CliRenderer): StatusView {
   });
   const text = createText(renderer, "status-text");
   root.add(text);
-  renderer.root.add(root);
+  slot.add(root);
 
   return {
     update(state, nowMs) {

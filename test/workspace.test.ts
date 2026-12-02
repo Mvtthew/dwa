@@ -57,17 +57,7 @@ function cell(pane: string): string | null {
 }
 
 /** The panes dwa draws, in the order the workspace window has them, by the view each runs. */
-const VIEWS = [
-  "topbar",
-  "status",
-  "usage",
-  "runs",
-  "runs-done",
-  "logo",
-  "agents",
-  "history",
-  "feed",
-];
+const VIEWS = ["topbar", "left", "right", "feed"];
 /** The pane that runs a view of dwa's own. */
 const viewPane = (view: string) =>
   [...tmux.panes].find(
@@ -138,8 +128,8 @@ describe("up", () => {
     expect(state.agents).toEqual([]);
 
     const panes = [...tmux.panes.values()];
-    expect(panes.map((pane) => pane.window)).toEqual(Array(10).fill(WORKSPACE_WINDOW));
-    expect(panes[0]?.argv).toEqual(["bun", "/dwa/cli.ts", "ui", "status"]);
+    expect(panes.map((pane) => pane.window)).toEqual(Array(5).fill(WORKSPACE_WINDOW));
+    expect(panes[0]?.argv).toEqual(["bun", "/dwa/cli.ts", "ui", "left"]);
     const mainArgv = panes[1]?.argv ?? [];
     expect(mainArgv).toEqual([
       "/bin/claude_me",
@@ -160,18 +150,12 @@ describe("up", () => {
       "/project/.dwa/run/agents/id-1/prompt.md",
     ]);
     expect(files.get("/project/.dwa/run/agents/id-1/prompt.md")).toContain('You are "main"');
-    expect(panes[2]?.argv).toEqual(["bun", "/dwa/cli.ts", "ui", "agents"]);
+    expect(panes[2]?.argv).toEqual(["bun", "/dwa/cli.ts", "ui", "right"]);
     expect(panes[3]?.argv).toEqual(["bun", "/dwa/cli.ts", "ui", "feed"]);
-    // Under the status pane: the meters, the runs, the ended runs and the logo; under the
-    // agents pane the history. The top bar is made last.
-    expect(panes.slice(4).map((pane) => pane.argv)).toEqual(
-      ["usage", "runs", "runs-done", "logo", "history", "topbar"].map((view) => [
-        "bun",
-        "/dwa/cli.ts",
-        "ui",
-        view,
-      ]),
-    );
+    // Each side column is one pane that draws all of its parts. The top bar is made last.
+    expect(panes.slice(4).map((pane) => pane.argv)).toEqual([
+      ["bun", "/dwa/cli.ts", "ui", "topbar"],
+    ]);
     expect(panes[1]?.env).toMatchObject({
       DWA_PROJECT: "/project",
       DWA_SOCKET: "/tmp/dwa.sock",
@@ -185,52 +169,23 @@ describe("up", () => {
       .filter((pane) => pane.argv.at(-2) === "ui")
       .map((pane) => pane.argv.at(-1) ?? "");
     expect([...views].sort()).toEqual([...VIEWS].sort());
-    // The left column's panes, main, the right column's, the feed: tmux gives a layout's cells
-    // to the panes in this order.
+    // The left column, main, the right column, the feed: tmux gives a layout's cells to the
+    // panes in this order.
     expect(tmux.paneOrder(WORKSPACE_WINDOW)).toEqual([
-      ...VIEWS.slice(0, 6).map(viewPane),
+      ...VIEWS.slice(0, 2).map(viewPane),
       main?.paneId ?? "",
-      ...VIEWS.slice(6).map(viewPane),
+      ...VIEWS.slice(2).map(viewPane),
     ]);
-    // Every one of them has a cell: with nothing to show, the side panes are small and the
-    // rows nobody wants are the logo's.
-    expect(VIEWS.map((view) => cell(viewPane(view)))).toEqual([
-      "200x2",
-      "30x5",
-      "30x7",
-      "30x1",
-      "30x1",
-      "30x29",
-      "34x45",
-      "34x1",
-      "40x47",
-    ]);
+    // Every one of them has a cell, the side columns as tall as the body.
+    expect(VIEWS.map((view) => cell(viewPane(view)))).toEqual(["200x2", "30x47", "34x47", "40x47"]);
     // Each pane is told what it is, and none is sized by itself.
     const titles = tmux.commands("select-pane").filter((command) => command.includes("-T"));
     expect(titles.map((command) => command.at(-1)).sort()).toEqual(
-      [
-        // The top bar and the logo's pane both carry the product's name.
-        APP_NAME,
-        APP_NAME,
-        "agents",
-        "feed",
-        "history",
-        "main",
-        "runs done",
-        "status",
-        "usage",
-        "workflows",
-      ].sort(),
+      [APP_NAME, "agents", "feed", "main", "status"].sort(),
     );
     expect(tmux.commands("resize-pane")).toEqual([]);
-    // The panes of a stack are split with no size of their own: the layout gives them their rows.
-    const stacked = tmux
-      .commands("split-window")
-      .filter((command) =>
-        ["usage", "runs", "runs-done", "logo", "history"].includes(command.at(-1) ?? ""),
-      );
-    expect(stacked).toHaveLength(5);
-    expect(stacked.some((command) => command.includes("-l"))).toBe(false);
+    // No part of a side column has a pane of its own.
+    expect(tmux.commands("split-window")).toHaveLength(4);
   });
 
   test("a role that asks for it gets the roles it can hand work to in its prompt", async () => {
@@ -355,7 +310,7 @@ describe("config", () => {
     expect(up.feed).toEqual({ open: true });
     const main = up.main?.paneId ?? "";
     const feed = [...tmux.panes].find(([, pane]) => pane.argv.at(-1) === "feed")?.[0] ?? "";
-    const right = [...tmux.panes].find(([, pane]) => pane.argv.at(-1) === "agents")?.[0] ?? "";
+    const right = [...tmux.panes].find(([, pane]) => pane.argv.at(-1) === "right")?.[0] ?? "";
     expect([cell(main), cell(feed)]).toEqual(["89x47", "44x47"]);
     expect(await workspace.toggleFeed()).toEqual({ open: false });
     expect(tmux.commands("break-pane").at(-1)).toEqual([
@@ -394,18 +349,7 @@ describe("config", () => {
     // One layout sets every pane: no pane is sized by itself.
     expect(tmux.commands("resize-pane")).toEqual([]);
     expect(tmux.layout?.slice(5, 24)).toBe("200x50,0,0[200x2,0,");
-    // The widths are the columns': every pane of a column has its column's.
-    expect(VIEWS.map((view) => cell(viewPane(view)))).toEqual([
-      "200x2",
-      "24x5",
-      "24x7",
-      "24x1",
-      "24x1",
-      "24x29",
-      "40x45",
-      "40x1",
-      "40x47",
-    ]);
+    expect(VIEWS.map((view) => cell(viewPane(view)))).toEqual(["200x2", "24x47", "40x47", "40x47"]);
     expect(cell(main?.paneId ?? "")).toBe("93x47");
     // tmux reports a new window size to dwa, from the workspace window only.
     const hook = tmux.commands("set-hook").find((command) => command.includes("-w"));
@@ -866,7 +810,7 @@ describe("the shell pane", () => {
     // Another agent takes the first one's place, above the shell.
     await workspace.open("b");
     expect(tmux.windowOf(shellPane())).toBe(WORKSPACE_WINDOW);
-    expect(tmux.paneOrder(WORKSPACE_WINDOW).slice(6, 9)).toEqual([
+    expect(tmux.paneOrder(WORKSPACE_WINDOW).slice(2, 5)).toEqual([
       main?.paneId ?? "",
       b.paneId,
       shellPane(),
@@ -887,7 +831,7 @@ describe("the shell pane", () => {
     const a = await workspace.spawn({ name: "a" });
     await workspace.toggleShell();
     await workspace.open("a");
-    expect(tmux.paneOrder(WORKSPACE_WINDOW).slice(6, 9)).toEqual([
+    expect(tmux.paneOrder(WORKSPACE_WINDOW).slice(2, 5)).toEqual([
       main?.paneId ?? "",
       a.paneId,
       shellPane(),
@@ -950,71 +894,43 @@ describe("wizard popups", () => {
 });
 
 describe("the side columns", () => {
-  /** The rows of the side panes in the layout last applied: the left column, then the right. */
-  const rows = () =>
-    VIEWS.slice(1, 8).map((view) => Number(cell(viewPane(view))?.split("x")[1] ?? Number.NaN));
+  /** The cells of the two side panes in the layout last applied. */
+  const sides = () => ["left", "right"].map((view) => cell(viewPane(view)));
 
-  test("a pane that has more to show gets its rows at the next look, once", async () => {
+  test("what a column has to show changes no layout: its pane gives its parts their rows", async () => {
     await workspace.up();
     await workspace.state();
-    expect(rows()).toEqual([4, 7, 1, 1, 30, 45, 1]);
-    // Nothing has changed: looking again lays nothing out.
+    expect(sides()).toEqual(["30x47", "34x47"]);
     const before = layouts();
-    await workspace.state();
-    await workspace.state();
-    expect(layouts()).toBe(before);
 
-    // An agent ends and enters the history: a title, its line and the rows under the list.
+    // An agent ends and enters the history, and a session needs the user.
     await workspace.spawn({ name: "a" });
-    await workspace.state();
-    expect(layouts()).toBe(before);
     await workspace.stop("a");
-    const state = await workspace.state();
-    expect(state.history?.map((agent) => agent.name)).toEqual(["a"]);
-    expect(layouts()).toBe(before + 1);
-    expect(rows()).toEqual([4, 7, 1, 1, 30, 40, 6]);
-    await workspace.state();
-    expect(layouts()).toBe(before + 1);
-
-    // Another one: one more row, taken from the agents pane.
-    await workspace.spawn({ name: "b" });
-    await workspace.stop("b");
-    await workspace.state();
-    expect(rows()).toEqual([4, 7, 1, 1, 30, 39, 7]);
-    expect(layouts()).toBe(before + 2);
-
-    // The status pane grows for a session that needs the user, and the logo's pane gives way.
     const c = await workspace.spawn({ name: "c" });
     workspace.hook({ agentId: c.id, event: "PermissionRequest", input: { tool_name: "Bash" } });
-    const waiting = await workspace.state();
-    expect(waiting.agents.map((agent) => agent.activity)).toEqual(["needs_user"]);
-    // An empty row, the title, its name and what it waits for.
-    expect(rows()).toEqual([8, 7, 1, 1, 26, 39, 7]);
-
-    // Cleared, the history is one row again.
-    workspace.clearHistory("agents");
+    const state = await workspace.state();
+    expect(state.history?.map((agent) => agent.name)).toEqual(["a"]);
+    expect(state.agents.map((agent) => agent.activity)).toEqual(["needs_user"]);
     await workspace.state();
-    expect(rows().slice(5)).toEqual([45, 1]);
+    expect(layouts()).toBe(before);
+    expect(sides()).toEqual(["30x47", "34x47"]);
   });
 
-  test("an ended agent the user hides gives its row back", async () => {
+  test("an ended agent the user hides leaves the history, and is not gone", async () => {
     await workspace.up();
     const a = await workspace.spawn({ name: "a" });
     const b = await workspace.spawn({ name: "b" });
     await workspace.stop("a");
     await workspace.stop("b");
     expect((await workspace.state()).history?.map((agent) => agent.name)).toEqual(["b", "a"]);
-    expect(rows().slice(5)).toEqual([39, 7]);
 
     expect(workspace.endedAgent(a.id)).toMatchObject({ id: a.id, name: "a", result: null });
     workspace.hideEnded(a.id);
     expect((await workspace.state()).history?.map((agent) => agent.name)).toEqual(["b"]);
-    expect(rows().slice(5)).toEqual([40, 6]);
     // Hidden from the list, not gone: its report can still be read, and its row is kept.
     expect(workspace.endedAgent(a.id).name).toBe("a");
     workspace.hideEnded(b.id);
     expect((await workspace.state()).history).toBeUndefined();
-    expect(rows().slice(5)).toEqual([45, 1]);
 
     // Only an agent that has ended has a report, and only one can be hidden.
     const c = await workspace.spawn({ name: "c" });
@@ -1025,142 +941,114 @@ describe("the side columns", () => {
     expect((await workspace.state()).history?.map((agent) => agent.name)).toEqual(["c"]);
   });
 
-  test("nothing is laid out during a zoom, and what was due is applied after it", async () => {
-    await workspace.up();
-    const a = await workspace.spawn({ name: "a" });
-    const b = await workspace.spawn({ name: "b" });
-    await workspace.stop("a");
-    await workspace.state();
-    expect(rows().slice(5)).toEqual([40, 6]);
-    await workspace.zoom();
-    const before = layouts();
-    // The history empties and a session needs the user: both columns want other rows.
-    workspace.hideEnded(a.id);
-    workspace.hook({ agentId: b.id, event: "PermissionRequest", input: { tool_name: "Bash" } });
-    expect((await workspace.state()).history).toBeUndefined();
-    await workspace.state();
-    // Applying a layout would end the zoom.
-    expect([tmux.zoomed, layouts()]).toEqual([true, before]);
-    expect(rows()).toEqual([4, 7, 1, 1, 30, 40, 6]);
-    await workspace.zoom();
-    expect([tmux.zoomed, layouts()]).toEqual([false, before + 1]);
-    expect(rows()).toEqual([8, 7, 1, 1, 26, 45, 1]);
-    await workspace.state();
-    expect(layouts()).toBe(before + 1);
-  });
+  /** The parts of the side columns that had a pane of their own, with the view each ran. */
+  const PARTS = [
+    ["usage", "usage"],
+    ["runs", "runs"],
+    ["runsDone", "runs-done"],
+    ["logo", "logo"],
+    ["history", "history"],
+  ] as const;
 
-  /** Makes the running workspace what an older version left: no stacks, and a frame without them. */
-  const unstack = () => {
+  /**
+   * Makes the running workspace what an older version left: a pane for every part of the side
+   * columns, the two that stay running the views of then, and a frame that says so.
+   */
+  const stack = async () => {
     const frame = JSON.parse(store.getMeta("frame") ?? "{}") as Record<string, unknown>;
-    for (const pane of ["usage", "runs", "runsDone", "logo", "history"]) {
-      tmux.run(["kill-pane", "-t", String(frame[pane])]);
-      delete frame[pane];
+    const { main } = await workspace.state();
+    for (const [part, view] of PARTS) {
+      frame[part] = await tmux.run([
+        "split-window",
+        "-d",
+        "-t",
+        main?.paneId ?? "",
+        "--",
+        "ui",
+        view,
+      ]);
     }
+    await tmux.run(["respawn-pane", "-k", "-t", String(frame.left), "--", "ui", "status"]);
+    await tmux.run(["respawn-pane", "-k", "-t", String(frame.right), "--", "ui", "agents"]);
+    delete frame.views;
     store.setMeta("frame", JSON.stringify(frame));
     tmux.calls.length = 0;
     return frame;
   };
 
-  test("a workspace an older version started gets the panes it lacks", async () => {
+  test("a workspace an older version started gets one pane a column", async () => {
     const { main } = await workspace.up();
-    const [status, agents] = [viewPane("status"), viewPane("agents")];
-    const old = unstack();
-    expect(tmux.paneOrder(WORKSPACE_WINDOW)).toHaveLength(5);
+    const [left, right] = [viewPane("left"), viewPane("right")];
+    const old = await stack();
+    expect(tmux.paneOrder(WORKSPACE_WINDOW)).toHaveLength(10);
 
     await workspace.resumeLayout();
-    const made = tmux.commands("split-window");
-    expect(made.map((command) => command.slice(-2))).toEqual(
-      ["usage", "runs", "runs-done", "logo", "history"].map((view) => ["ui", view]),
+    // The panes of the parts are closed, and nothing is split or sized.
+    expect(tmux.commands("kill-pane").map((command) => command.at(-1))).toEqual(
+      PARTS.map(([part]) => String(old[part])),
     );
-    // Split from main, across and down in turn, and sized by the layout alone.
-    for (const command of made) {
-      expect(command.slice(command.indexOf("-t"), command.indexOf("-t") + 2)).toEqual([
-        "-t",
-        main?.paneId ?? "",
-      ]);
-      expect(command).toContain("-d");
-      expect(command).not.toContain("-l");
-      expect(command).toEqual(expect.arrayContaining(["-e", "DWA_PROJECT=/project"]));
-    }
-    expect(made.map((command) => command.includes("-h"))).toEqual([
-      false,
-      true,
-      false,
-      true,
-      false,
-    ]);
+    expect(tmux.commands("split-window")).toEqual([]);
     expect(tmux.commands("resize-pane")).toEqual([]);
-    // The two panes that drew everything are started again as what they are now, in place.
+    // The two panes that stay are started again as what they are now, in place.
     expect(tmux.commands("respawn-pane").map((command) => command.slice(-2))).toEqual([
-      ["ui", "status"],
-      ["ui", "agents"],
+      ["ui", "left"],
+      ["ui", "right"],
     ]);
-    expect([viewPane("status"), viewPane("agents")]).toEqual([status, agents]);
+    expect([viewPane("left"), viewPane("right")]).toEqual([left, right]);
 
-    // The frame knows them, and keeps what it had.
+    // The frame has forgotten the parts' panes, and keeps the rest.
     const frame = JSON.parse(store.getMeta("frame") ?? "{}") as Record<string, unknown>;
-    expect(frame).toMatchObject(old);
-    expect(["usage", "runs", "runsDone", "logo", "history"].map((pane) => frame[pane])).toEqual(
-      ["usage", "runs", "runs-done", "logo", "history"].map(viewPane),
-    );
+    expect(Object.keys(frame).sort()).toEqual(["left", "right", "sizes", "top", "views"]);
+    expect(frame).toMatchObject({ top: old.top, left, right, sizes: old.sizes });
     // One layout puts each in its place.
     expect(tmux.commands("select-layout")).toHaveLength(1);
     expect(tmux.paneOrder(WORKSPACE_WINDOW)).toEqual([
-      ...VIEWS.slice(0, 6).map(viewPane),
+      ...VIEWS.slice(0, 2).map(viewPane),
       main?.paneId ?? "",
-      ...VIEWS.slice(6).map(viewPane),
+      ...VIEWS.slice(2).map(viewPane),
     ]);
-    expect(VIEWS.map((view) => cell(viewPane(view)))).toEqual([
-      "200x2",
-      "30x4",
-      "30x7",
-      "30x1",
-      "30x1",
-      "30x30",
-      "34x45",
-      "34x1",
-      "40x47",
-    ]);
+    expect(VIEWS.map((view) => cell(viewPane(view)))).toEqual(["200x2", "30x47", "34x47", "40x47"]);
 
-    // Once: the next layout finds them there.
+    // Once: the next layout finds it done.
     await workspace.resumeLayout();
     await workspace.state();
-    expect(tmux.commands("split-window")).toHaveLength(5);
+    expect(tmux.commands("kill-pane")).toHaveLength(5);
     expect(tmux.commands("respawn-pane")).toHaveLength(2);
   });
 
-  test("an older workspace with agents shown and the feed hidden is stacked too", async () => {
+  test("an older workspace with agents shown and the feed hidden is brought over too", async () => {
     tmux.size = { width: 420, height: 70 };
     const { main } = await workspace.up();
     const a = await workspace.spawn({ name: "a" });
     await workspace.open("a");
     await workspace.toggleFeed();
     await workspace.toggleShell();
-    unstack();
-    // The layout a look at the state finds due stacks it as well.
+    await stack();
+    // The layout a look at the state finds due does it as well.
     await workspace.stop("a");
     await workspace.state();
-    expect(tmux.commands("split-window")).toHaveLength(5);
+    expect(tmux.commands("respawn-pane")).toHaveLength(2);
     expect(tmux.windowOf(a.paneId)).toBeUndefined();
     const order = tmux.paneOrder(WORKSPACE_WINDOW);
-    expect(order).toHaveLength(10);
-    expect(order.slice(0, 7)).toEqual([...VIEWS.slice(0, 6).map(viewPane), main?.paneId ?? ""]);
-    expect(order.slice(-2)).toEqual(["agents", "history"].map(viewPane));
-    expect(rows()).toEqual([4, 7, 1, 1, 50, 60, 6]);
+    expect(order).toHaveLength(5);
+    expect(order.slice(0, 3)).toEqual([...VIEWS.slice(0, 2).map(viewPane), main?.paneId ?? ""]);
+    expect(order.at(-1)).toBe(viewPane("right"));
+    expect(sides()).toEqual(["42x67", "48x67"]);
   });
 
-  test("an older workspace is not stacked while a pane has the whole window", async () => {
+  test("an older workspace is left as it is while a pane has the whole window", async () => {
     await workspace.up();
-    unstack();
+    await stack();
     await workspace.zoom();
     await workspace.resumeLayout();
     await workspace.state();
-    expect(tmux.commands("split-window")).toEqual([]);
+    expect(tmux.commands("kill-pane")).toEqual([]);
+    expect(tmux.commands("respawn-pane")).toEqual([]);
     expect(tmux.zoomed).toBe(true);
     await workspace.zoom();
-    expect(tmux.commands("split-window")).toHaveLength(5);
+    expect(tmux.commands("kill-pane")).toHaveLength(5);
     expect(tmux.commands("select-layout")).toHaveLength(1);
-    expect(rows()).toEqual([4, 7, 1, 1, 30, 45, 1]);
+    expect(sides()).toEqual(["30x47", "34x47"]);
   });
 });
 

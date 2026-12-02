@@ -408,7 +408,8 @@ async function main(argv: string[]): Promise<number> {
       return (await import("../ui/main.ts")).runWizard(known, projectRoot, selfArgv, rest[1]);
     }
     case "ui": {
-      const ui = await import("../ui/main.ts");
+      // Not `ui/main.ts`: a pane does not load the popups' screens.
+      const ui = await import("../ui/panes.ts");
       const view = ui.UI_VIEWS.find((entry) => entry === rest[0]);
       if (!view) {
         console.error(`Usage: ${APP_NAME} ui <${ui.UI_VIEWS.join("|")}>`);

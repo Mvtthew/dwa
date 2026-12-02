@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
+import { APP_NAME } from "../src/shared/constants.ts";
 import { contextText } from "../src/shared/context.ts";
 import type {
   AgentInfo,
@@ -7,9 +8,9 @@ import type {
   WorkflowRunInfo,
   WorkspaceState,
 } from "../src/shared/protocol.ts";
-import { HISTORY_FOOT, sideWants, wantsKey } from "../src/shared/side.ts";
-import { sideHeights } from "../src/tmux/plan.ts";
+import { HISTORY_FOOT, sideHeights, sideWants } from "../src/shared/side.ts";
 import { createAgentsView } from "../src/ui/agents.ts";
+import { createLeftView, createRightView } from "../src/ui/columns.ts";
 import { createHistoryView } from "../src/ui/history.ts";
 import {
   agentsRange,
@@ -1700,13 +1701,12 @@ describe("what the side panes want and what they draw", () => {
     });
     // A workspace that is down wants what an empty one wants.
     expect(sideWants({ ...quietState, up: false, main: null })).toEqual(sideWants(quietState));
-    expect(wantsKey(sideWants(quietState))).toBe("5,7,1,1,1");
-    expect(wantsKey(sideWants(busy))).not.toBe(wantsKey(sideWants(quietState)));
+    expect(sideWants(busy)).not.toEqual(sideWants(quietState));
     // What changes nothing a pane has to show changes no want.
     const other = structuredClone(busy);
     (other.agents[2] as AgentInfo).detail = "Bash";
     other.costs = { totalUsd: 3, limits: [5, 10], crossed: null };
-    expect(wantsKey(sideWants(other))).toBe(wantsKey(sideWants(busy)));
+    expect(sideWants(other)).toEqual(sideWants(busy));
   });
 
   test("the status, usage and runs panes draw exactly the rows they ask for", async () => {
@@ -1802,5 +1802,189 @@ describe("what the side panes want and what they draw", () => {
     const state = workspace([]);
     expect(await drawnRows((renderer) => createStatusView(renderer), state)).toBe(4);
     expect(sideWants(state).status).toBe(4);
+  });
+
+  /** A pane of `width` by `height` with one of the column views in it. */
+  async function column(width: number, height: number) {
+    const harness = await createTestRenderer({ width, height });
+    const calls: string[] = [];
+    const lines = async () => {
+      await harness.renderOnce();
+      return harness.captureCharFrame().split("\n").slice(0, height);
+    };
+    return { harness, calls, lines };
+  }
+  /** The rows that are the title of a part. */
+  const titleRows = (rows: string[]) =>
+    rows.filter((row) => /^ (usage|workflows|runs done|dwa) ─+$/.test(row));
+  const leftOptions = (calls: string[]) => ({
+    runs: { open: (id: number) => calls.push(`run ${id}`), clear: () => calls.push("clear runs") },
+    logo: { version: "1.2.3", settings: () => calls.push("logo") },
+  });
+  const rightOptions = (calls: string[]) => ({
+    agents: { ...quiet, toggle: (id: string) => calls.push(`toggle ${id}`) },
+    history: {
+      report: (id: string) => calls.push(`report ${id}`),
+      hide: (id: string) => calls.push(`hide ${id}`),
+      clear: () => calls.push("clear"),
+    },
+  });
+
+  test("the left column is one pane: every part under its title, at the rows it asks for", async () => {
+    for (const [name, state] of states) {
+      for (const height of [47, 30, 14]) {
+        const { harness, calls, lines } = await column(30, height);
+        const view = createLeftView(harness.renderer, leftOptions(calls));
+        view.update(state, NOW);
+        const rows = await lines();
+        const parts = sideHeights(height, sideWants(state))?.left ?? [];
+        expect(parts).toHaveLength(5);
+        // The status has the pane's own title; each part after it a row of its own for one.
+        let at = parts[0] ?? 0;
+        const titles = ["usage", "workflows", "runs done", APP_NAME];
+        titles.forEach((title, index) => {
+          expect([name, height, rows[at]]).toEqual([
+            name,
+            height,
+            ` ${title} ${"─".repeat(30 - title.length - 2)}`,
+          ]);
+          at += 1 + (parts[index + 1] ?? 0);
+        });
+        expect(at).toBe(height);
+        expect(titleRows(rows)).toHaveLength(4);
+        expect(rows[0]?.trim()).toMatch(/^[A-Z]+$/);
+        // A message stops the logo, whose timer would outlive the pane here.
+        view.showMessage("");
+        harness.renderer.destroy();
+      }
+    }
+  });
+
+  test("the parts of the left column are what their panes were, clicks included", async () => {
+    const { harness, calls, lines } = await column(30, 47);
+    const view = createLeftView(harness.renderer, leftOptions(calls));
+    view.update(busy, NOW);
+    const rows = await lines();
+    const text = rows.join("\n");
+    expect(text).toContain("NEEDS YOU");
+    expect(text).toContain("context");
+    expect(text).toContain("3 ended");
+    expect(rows.at(-1)).toContain(`${APP_NAME} 1.2.3`);
+    // A run in progress and an ended one open at a click, each in its own list.
+    const running = rows.findIndex((row) => row.startsWith(" workflows ")) + 1;
+    const ended = rows.findIndex((row) => row.startsWith(" runs done ")) + 1;
+    await harness.mockMouse.click(4, running);
+    await harness.mockMouse.click(4, ended + 1);
+    expect(calls).toEqual(["run 7", "run 5"]);
+    // The title of the ended runs clears them, and the logo opens its settings.
+    await harness.mockMouse.click(28, ended);
+    await harness.mockMouse.click(4, 45);
+    expect(calls.slice(2)).toEqual(["clear runs", "logo"]);
+    view.showMessage("");
+    harness.renderer.destroy();
+  });
+
+  test("a left column too short for its parts has the status alone, and a message hides the rest", async () => {
+    const short = await column(30, 8);
+    createLeftView(short.harness.renderer, leftOptions(short.calls)).update(quietState, NOW);
+    const rows = await short.lines();
+    expect(rows[0]?.trim()).toBe("MAIN");
+    expect(rows.join("")).not.toContain("─");
+    short.harness.renderer.destroy();
+
+    const { harness, calls, lines } = await column(30, 47);
+    const view = createLeftView(harness.renderer, leftOptions(calls));
+    view.update(busy, NOW);
+    view.showMessage("The daemon does not answer.");
+    const told = (await lines()).join("\n");
+    expect(told).toContain("The daemon does not answer.");
+    expect(titleRows(told.split("\n"))).toEqual([]);
+    // The next state brings every part back.
+    view.update(quietState, NOW);
+    expect(titleRows(await lines())).toHaveLength(4);
+    view.showMessage("");
+    harness.renderer.destroy();
+  });
+
+  test("the right column is one pane: the agents, then the history under its title", async () => {
+    for (const [name, state] of states) {
+      const { harness, calls, lines } = await column(34, 47);
+      createRightView(harness.renderer, rightOptions(calls)).update(state, NOW);
+      const rows = await lines();
+      const [agentRows, historyRows] = sideHeights(47, sideWants(state))?.right ?? [0, 0];
+      const count = state.history?.length ?? 0;
+      // The key that gives the history the keyboard is named while there is something in it.
+      expect([name, rows[agentRows]]).toEqual([
+        name,
+        count > 0 ? ` history ${"─".repeat(20)} tab ` : ` history ${"─".repeat(25)}`,
+      ]);
+      expect(agentRows + 1 + historyRows).toBe(47);
+      expect(rows[agentRows + 1]?.trim()).toMatch(
+        count > 0 ? new RegExp(`^${count} ended\\s+clear$`) : /^no ended agents$/,
+      );
+      expect(rows[0]?.trim().startsWith("AGENTS")).toBe(true);
+      harness.renderer.destroy();
+    }
+  });
+
+  test("one list of the right column has the keyboard: tab or a click gives it to the other", async () => {
+    const { harness, calls, lines } = await column(34, 47);
+    const view = createRightView(harness.renderer, rightOptions(calls));
+    const state = { ...busy, agents: [agent("dev"), agent("rev")] };
+    view.update(state, NOW);
+    const marks = async () => {
+      const rows = await lines();
+      const title = rows.findIndex((row) => row.startsWith(" history "));
+      const mark = (list: string[]) =>
+        list.map((row) => row[1]).find((char) => char === "▌" || char === "│");
+      return [mark(rows.slice(0, title)), mark(rows.slice(title + 1))];
+    };
+    // The agents have it first: h is no key of theirs, and the history's cursor is thin.
+    expect(await marks()).toEqual(["▌", "│"]);
+    harness.mockInput.pressKey("h");
+    expect(calls).toEqual([]);
+
+    harness.mockInput.pressTab();
+    expect(await marks()).toEqual(["│", "▌"]);
+    harness.mockInput.pressKey("j");
+    harness.mockInput.pressKey("h");
+    expect(calls).toEqual(["hide g2"]);
+    // The agents' keys do nothing meanwhile: enter is the history's.
+    harness.mockInput.pressEnter();
+    expect(calls).toEqual(["hide g2", "report g2"]);
+
+    harness.mockInput.pressTab();
+    expect(await marks()).toEqual(["▌", "│"]);
+    harness.mockInput.pressEnter();
+    expect(calls.at(-1)).toBe("toggle id-dev");
+
+    // A click on an ended agent opens its report and gives the history the keyboard.
+    const rows = await lines();
+    const title = rows.findIndex((row) => row.startsWith(" history "));
+    await harness.mockMouse.click(6, title + 2);
+    expect(calls.at(-1)).toBe("report g3");
+    expect(await marks()).toEqual(["│", "▌"]);
+    // And a click on an agent gives it back.
+    const dev = rows.findIndex((row) => row.includes("dev"));
+    await harness.mockMouse.click(6, dev);
+    expect(await marks()).toEqual(["▌", "│"]);
+    harness.renderer.destroy();
+  });
+
+  test("an empty history never has the keyboard", async () => {
+    const { harness, calls, lines } = await column(34, 30);
+    const view = createRightView(harness.renderer, rightOptions(calls));
+    const state = { ...quietState, agents: [agent("dev")], history: [gone("g1", "Done.")] };
+    view.update(state, NOW);
+    harness.mockInput.pressTab();
+    harness.mockInput.pressKey("h");
+    expect(calls).toEqual(["hide g1"]);
+    // The last ended agent is hidden: the keys are the agents' again.
+    view.update({ ...state, history: undefined }, NOW);
+    expect((await lines()).join("\n")).not.toContain("tab");
+    harness.mockInput.pressTab();
+    harness.mockInput.pressEnter();
+    expect(calls).toEqual(["hide g1", "toggle id-dev"]);
+    harness.renderer.destroy();
   });
 });

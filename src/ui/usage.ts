@@ -1,6 +1,7 @@
 import { BoxRenderable, type CliRenderer, dim } from "@opentui/core";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import { bar, type Meter, percentTone, statusModel } from "./model.ts";
+import { paneSlot, type Slot } from "./slot.ts";
 import { createText, type Part, styled } from "./text.ts";
 import { tone } from "./theme.ts";
 
@@ -24,10 +25,10 @@ export function meter(entry: Meter, width: number): Part[][] {
 }
 
 /**
- * The usage pane: how full the main session's context is, what was spent against the next limit
+ * The meters: how full the main session's context is, what was spent against the next limit
  * on it, and the account's limits of five hours and seven days.
  */
-export function createUsageView(renderer: CliRenderer): UsageView {
+export function createUsageView(renderer: CliRenderer, slot: Slot = paneSlot(renderer)): UsageView {
   const root = new BoxRenderable(renderer, {
     id: "usage-root",
     width: "100%",
@@ -37,11 +38,11 @@ export function createUsageView(renderer: CliRenderer): UsageView {
   });
   const text = createText(renderer, "usage-text");
   root.add(text);
-  renderer.root.add(root);
+  slot.add(root);
   return {
     update(state, nowMs) {
       const model = statusModel(state, nowMs);
-      const width = Math.max(10, renderer.width - 2);
+      const width = Math.max(10, slot.width() - 2);
       text.content = styled([
         ...meter(model.context, width),
         ...(model.spend ? meter(model.spend, width) : []),

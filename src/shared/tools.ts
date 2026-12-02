@@ -3,55 +3,9 @@
 import { ALL_TOOLS, type Capabilities, listedTools, SUBAGENT_TOOLS } from "./capabilities.ts";
 import { APP_NAME } from "./constants.ts";
 import type { Origins, ResolvedSession } from "./roles.ts";
+import { BUILTIN_TOOLS } from "./tool-names.ts";
 
-/**
- * Built-in tools of the Claude command (2.1.332; see docs/spikes.md, S6 and S17), for a list to pick
- * from. A role that allows "all" has whatever the command ships; a name missing here can still
- * be typed, and one the command does not know is ignored by it.
- */
-export const BUILTIN_TOOLS: readonly string[] = [
-  // In every session.
-  "Agent",
-  "AskUserQuestion",
-  "Bash",
-  "Edit",
-  "Read",
-  "Skill",
-  "ToolSearch",
-  "Write",
-  // There when named in an allow list (or when Bash is denied).
-  "Glob",
-  "Grep",
-  "WaitForMcpServers",
-  // Without a list the command gives its `web-fetch` subagent in its place (S17).
-  "WebFetch",
-  // Loaded when first needed.
-  "NotebookEdit",
-  "WebSearch",
-  "EnterPlanMode",
-  "ExitPlanMode",
-  "EnterWorktree",
-  "ExitWorktree",
-  "Monitor",
-  "TaskStop",
-  "TaskCreate",
-  "TaskGet",
-  "TaskList",
-  "TaskUpdate",
-  "CronCreate",
-  "CronDelete",
-  "CronList",
-  "ScheduleWakeup",
-  "Workflow",
-  "Artifact",
-  "ArtifactComments",
-  "ArtifactData",
-  "ListAgents",
-  "SendMessage",
-  "PushNotification",
-  "RemoteTrigger",
-  "ReportFindings",
-];
+export { BUILTIN_TOOLS };
 
 /** Name of dwa's own MCP server, which every session keeps. */
 export const OWN_SERVER = "dwa";

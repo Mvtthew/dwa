@@ -3,6 +3,7 @@ import { APP_LOGO, APP_NAME, DEFAULT_LOGO } from "../shared/constants.ts";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import { LOGO_LEVELS, type LogoLevel, logoFrame, logoLevel, sparkRow } from "./logo-model.ts";
 import type { Seg } from "./model.ts";
+import { paneSlot, type Slot } from "./slot.ts";
 import { createText, type Part, styled } from "./text.ts";
 import { tone } from "./theme.ts";
 
@@ -27,12 +28,16 @@ function part(seg: Seg): Part {
 }
 
 /**
- * The logo's pane, the last of the left column: the name drawn large on the pane's last rows
- * and the version under it. While sessions work the logo moves, the more the faster the
- * workspace spends (`logoLevel`); it is still when nothing works. A pane too short or too narrow
+ * The logo, the last part of the left column: the name drawn large on its last rows and the
+ * version under it. While sessions work the logo moves, the more the faster the
+ * workspace spends (`logoLevel`); it is still when nothing works. A part too short or too narrow
  * for the logo has the version alone and nothing moves. A click opens the settings of the effects.
  */
-export function createLogoView(renderer: CliRenderer, options: LogoOptions): LogoView {
+export function createLogoView(
+  renderer: CliRenderer,
+  options: LogoOptions,
+  slot: Slot = paneSlot(renderer),
+): LogoView {
   const root = new BoxRenderable(renderer, {
     id: "logo-root",
     flexDirection: "column",
@@ -51,7 +56,7 @@ export function createLogoView(renderer: CliRenderer, options: LogoOptions): Log
   const version = createText(renderer, "logo-version", 1, false);
   version.content = styled([[dim(`${APP_NAME} ${options.version}`)]]);
   root.add(version);
-  renderer.root.add(root);
+  slot.add(root);
 
   const width = Math.max(...APP_LOGO.map((row) => row.length));
   let level: LogoLevel = 0;
@@ -59,9 +64,9 @@ export function createLogoView(renderer: CliRenderer, options: LogoOptions): Log
   let timer: ReturnType<typeof setInterval> | null = null;
 
   const draw = () => {
-    const wide = width <= renderer.width - 2;
-    logo.visible = wide && renderer.height >= APP_LOGO.length + 1;
-    sparks.visible = logo.visible && renderer.height >= APP_LOGO.length + 2;
+    const wide = width <= slot.width() - 2;
+    logo.visible = wide && slot.height() >= APP_LOGO.length + 1;
+    sparks.visible = logo.visible && slot.height() >= APP_LOGO.length + 2;
     if (!logo.visible) return;
     logo.content = styled(logoFrame(level, step, APP_LOGO).map((row) => row.map(part)));
     sparks.content = styled([sparkRow(level, step, width).map(part)]);
@@ -90,7 +95,7 @@ export function createLogoView(renderer: CliRenderer, options: LogoOptions): Log
       const working = everyone.some((agent) => agent.activity === "working");
       const settings = state.logo ?? DEFAULT_LOGO;
       // A logo that is not shown has nothing to move.
-      const shown = width <= renderer.width - 2 && renderer.height >= APP_LOGO.length + 1;
+      const shown = width <= slot.width() - 2 && slot.height() >= APP_LOGO.length + 1;
       pace(shown ? logoLevel(state.costs?.perMinute ?? 0, working, settings) : 0);
       draw();
     },

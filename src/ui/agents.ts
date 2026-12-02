@@ -20,6 +20,7 @@ import {
   treeLines,
   wrap,
 } from "./model.ts";
+import { paneSlot, type Slot } from "./slot.ts";
 import { createText, type Part, styled } from "./text.ts";
 import { accent, tone } from "./theme.ts";
 
@@ -77,10 +78,14 @@ function part(seg: Seg): Part {
  * two lines, every other row one, and the list scrolls when it is longer than the pane. Click a
  * row or press Enter on it to show that agent beside the main session, and again to hide it.
  * The last rows of the pane are the chosen row's: what it may use and the keys that act on it.
- * The agents that have ended are in the pane under this one; questions and messages to the user
+ * The agents that have ended are in the history under this list; questions and messages to the user
  * are in the top bar and the event feed.
  */
-export function createAgentsView(renderer: CliRenderer, actions: AgentsActions): AgentsView {
+export function createAgentsView(
+  renderer: CliRenderer,
+  actions: AgentsActions,
+  slot: Slot = paneSlot(renderer),
+): AgentsView {
   const root = new BoxRenderable(renderer, {
     id: "agents-root",
     flexDirection: "column",
@@ -114,7 +119,7 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   // Takes the rows the list leaves, which keeps the footer on the last rows of the pane.
   root.add(new BoxRenderable(renderer, { id: "agents-gap", flexGrow: 1, flexShrink: 1 }));
   root.add(footer);
-  renderer.root.add(root);
+  slot.add(root);
 
   let current: TreeRow[] = [];
   let nodes: RowNodes[] = [];
@@ -124,14 +129,15 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
   let placed = false;
 
   /** The text area: the pane less its side padding. */
-  const width = () => renderer.width - 2;
+  const width = () => slot.width() - 2;
 
   const paintRow = (row: TreeRow, node: RowNodes, selected: boolean) => {
     // Two columns of marks: the cursor, and whether the session is shown.
     const lines = treeLines(row, Math.max(0, width() - 2));
     node.text.content = styled(
       lines.map((line, index) => [
-        index === 0 && selected ? accent("▌") : " ",
+        // A thin mark while the keys are the history's.
+        index !== 0 || !selected ? " " : slot.active() ? accent("▌") : dim("│"),
         index === 0 && row.open && row.kind !== "main" ? "▸" : " ",
         ...line.map(part),
       ]),
@@ -245,7 +251,7 @@ export function createAgentsView(renderer: CliRenderer, actions: AgentsActions):
     paint();
   };
 
-  renderer.keyInput.on("keypress", (key) => {
+  slot.onKey((key) => {
     const row = current[cursor];
     if (pending) {
       const { action, key: asked } = pending;

@@ -129,7 +129,6 @@ import {
 import { type Scope, scopeLabel } from "../shared/scope.ts";
 import { NO_REPORT_ROLES, SELFHEAL_ROLE } from "../shared/selfheal.ts";
 import type { ShortcutCategory } from "../shared/shortcuts.ts";
-import { sideWants, wantsKey } from "../shared/side.ts";
 import { SKILL_FILE, skillHeader } from "../shared/skill-file.ts";
 import { skillGuideEntries, skillGuidePrompt, skillTask } from "../shared/skill-guide.ts";
 import { type RoleUsage, type UsageKey, type UsageRole, usageKey } from "../shared/tool-usage.ts";
@@ -163,7 +162,6 @@ import {
   respawnPane,
   returnToPool,
   SESSION,
-  setTitle,
   showFeed,
   showPane,
   spawnPoolWindow,
@@ -172,14 +170,7 @@ import {
   toggleZoom,
   windowInfo,
 } from "../tmux/layout.ts";
-import {
-  type LayoutPanes,
-  layoutString,
-  NO_WANTS,
-  paneOrder,
-  planLayout,
-  type SideWants,
-} from "../tmux/plan.ts";
+import { type LayoutPanes, layoutString, paneOrder, planLayout } from "../tmux/plan.ts";
 import {
   costAfter,
   crossedLimit,
@@ -238,25 +229,21 @@ const FEED_NAME = "feed";
 /** The panes of every layout besides main, as stored in `meta`, with the configured sizes. */
 interface Frame {
   top: string;
+  /** The left column: status, meters, workflow runs and the logo, drawn by one pane. */
   left: string;
+  /** The right column: the agents and the history of ended ones, drawn by one pane. */
   right: string;
-  /** The panes under the status pane and the one under the agents pane. */
-  usage: string;
-  runs: string;
-  runsDone: string;
-  logo: string;
-  history: string;
   sizes: LayoutSizes;
+  /** `FRAME_VIEWS` once the side panes run the views of this version. */
+  views?: number;
 }
 
-/** The panes a frame stored before the side columns were stacks does not have, with their views. */
-const STACKED: ReadonlyArray<readonly [keyof Frame & string, view: string, title: string]> = [
-  ["usage", "usage", "usage"],
-  ["runs", "runs", "workflows"],
-  ["runsDone", "runs-done", "runs done"],
-  ["logo", "logo", APP_NAME],
-  ["history", "history", "history"],
-];
+/** The views of the side panes as they are now: each column one pane that draws all of it. */
+const FRAME_VIEWS = 2;
+/** The views of the two side panes, with their titles. */
+const SIDE_VIEWS = { left: ["left", "status"], right: ["right", "agents"] } as const;
+/** The panes a frame has from when each part of a side column was a pane of its own. */
+const STACKED = ["usage", "runs", "runsDone", "logo", "history"] as const;
 
 /** What the workspace window holds now, read from tmux. */
 interface Shown {
@@ -530,10 +517,6 @@ export class Workspace {
   private layoutOwed = false;
   /** A shown pane went away by itself; the next state request puts the layout right. */
   private layoutStale = false;
-  /** What the panes of the side columns want now (`sideWants`), as the last snapshot found it. */
-  private side: SideWants = NO_WANTS;
-  /** The wants a relayout was last asked for, so that one change asks once. */
-  private sideAsked = "";
   /** The main session's program has ended by itself; the workspace is stopped at the next `state`. */
   private mainExited = false;
   /** The shown agent that last had the focus. */
@@ -691,8 +674,6 @@ export class Workspace {
       this.waiting = [];
       this.layoutOwed = false;
       this.layoutStale = false;
-      this.side = NO_WANTS;
-      this.sideAsked = "";
       this.lastFocused = null;
       // Values saved "for the next agents of the role" belong to one run of the workspace.
       this.deps.store.setMeta(META_ROLE_RUN, null);
@@ -725,28 +706,21 @@ export class Workspace {
       const panes = await createWorkspace(this.deps.run, {
         cwd: this.deps.projectRoot,
         top: this.uiPane("topbar", APP_NAME),
-        left: this.uiPane("status", "status"),
+        left: this.uiPane(...SIDE_VIEWS.left),
         main: {
           argv: launch.argv,
           env: { ...launch.env, ...this.paneEnv(id) },
           title: "main",
         },
-        under: STACKED.slice(0, 4).map(([, view, title]) => this.uiPane(view, title)),
-        right: this.uiPane("agents", "agents"),
-        history: this.uiPane("history", "history"),
+        right: this.uiPane(...SIDE_VIEWS.right),
         feed: this.uiPane("feed", FEED_NAME),
       });
-      const [usage = "", runs = "", runsDone = "", logo = ""] = panes.under;
       const frame: Frame = {
         top: panes.top,
         left: panes.left,
         right: panes.right,
-        usage,
-        runs,
-        runsDone,
-        logo,
-        history: panes.history,
         sizes,
+        views: FRAME_VIEWS,
       };
       this.deps.store.setMeta(META_FRAME, JSON.stringify(frame));
       this.deps.store.setMeta(META_FEED_PANE, panes.feed ?? null);
@@ -1339,7 +1313,7 @@ export class Workspace {
       return;
     }
     this.layoutOwed = false;
-    if (STACKED.some(([pane]) => !frame[pane])) await this.stackFrame(frame, main.paneId);
+    if (frame.views !== FRAME_VIEWS) await this.mergeFrame(frame);
     let shown = await this.shown();
     const planFor = (now: Shown) =>
       planLayout({
@@ -1348,7 +1322,6 @@ export class Workspace {
         feed: now.feed !== null,
         shell: now.shell !== null,
         agents: now.agents.map((agent) => agent.paneId),
-        side: this.side,
       });
     let plan = planFor(shown);
     if (!plan) return;
@@ -1365,13 +1338,8 @@ export class Workspace {
     const panes: LayoutPanes = {
       top: frame.top,
       left: frame.left,
-      usage: frame.usage,
-      runs: frame.runs,
-      runsDone: frame.runsDone,
-      logo: frame.logo,
       main: main.paneId,
       right: frame.right,
-      history: frame.history,
       ...(shown.feed ? { feed: shown.feed } : {}),
       ...(shown.shell ? { shell: shown.shell } : {}),
     };
@@ -1395,43 +1363,28 @@ export class Workspace {
   }
 
   /**
-   * Gives a workspace started before the side columns were stacks the panes it lacks, and starts
-   * the status and the agents pane again, which still run the views that drew everything. The new
-   * panes are split from main, across and down in turn so that it stays large enough to split
-   * (docs/spikes.md, S18); the layout that follows puts each in its place. Never during a zoom:
-   * the caller has checked.
+   * Brings a workspace started by an earlier version to the side panes of this one: each column
+   * is one pane that draws all of its parts (`src/ui/columns.ts`). The panes the parts had to
+   * themselves are closed, and the two that stay are started again with the views that draw a
+   * whole column. Never during a zoom: the caller has checked.
    */
-  private async stackFrame(frame: Frame, main: string): Promise<void> {
+  private async mergeFrame(frame: Frame): Promise<void> {
     const { run, store, projectRoot } = this.deps;
-    let across = false;
-    for (const [pane, view, title] of STACKED) {
-      if (frame[pane]) continue;
-      const command = this.uiPane(view, title);
-      const id = await run([
-        "split-window",
-        "-d",
-        across ? "-h" : "-v",
-        "-t",
-        main,
-        "-c",
-        projectRoot,
-        ...Object.entries(command.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "--",
-        ...command.argv,
-      ]);
-      await setTitle(run, id, title);
-      (frame as unknown as Record<string, string>)[pane] = id;
-      across = !across;
+    const old = frame as unknown as Record<string, string | undefined>;
+    for (const part of STACKED) {
+      const pane = old[part];
+      if (pane) await killPane(run, pane).catch(() => undefined);
+      delete old[part];
     }
+    frame.views = FRAME_VIEWS;
     store.setMeta(META_FRAME, JSON.stringify(frame));
-    for (const [pane, view] of [
-      [frame.left, "status"],
-      [frame.right, "agents"],
-    ] as const) {
-      await respawnPane(run, { pane, cwd: projectRoot, command: this.uiPane(view, view) });
+    for (const side of ["left", "right"] as const) {
+      const [view, title] = SIDE_VIEWS[side];
+      await respawnPane(run, {
+        pane: frame[side],
+        cwd: projectRoot,
+        command: this.uiPane(view, title),
+      });
     }
   }
 
@@ -2565,15 +2518,6 @@ export class Workspace {
       ...(store.countPendingProposals() > 0 ? { fixes: store.countPendingProposals() } : {}),
       ...(focused ? { focused } : {}),
     };
-    // The side panes are as tall as what they show: when that changes, the layout follows.
-    if (up && main) {
-      this.side = sideWants(state);
-      const key = wantsKey(this.side);
-      if (key !== this.sideAsked) {
-        this.sideAsked = key;
-        this.layoutStale = true;
-      }
-    }
     return state;
   }
 

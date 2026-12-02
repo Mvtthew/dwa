@@ -33,6 +33,7 @@ import {
   userSkillsDir,
 } from "./paths.ts";
 import { type ItemEntry, type ItemKind, listItems, type Scope } from "./scope.ts";
+import { capabilityLines, type SessionSummary } from "./session-summary.ts";
 import { runsAsAgent, SKILL_FILE } from "./skill-file.ts";
 
 export { EFFORT_LEVELS, type Effort };
@@ -336,21 +337,6 @@ export interface ResolvedSession {
    * when on.
    */
   noSpawn?: true;
-}
-
-/** The short form of a resolved session for lists and panes: names only, no definitions. */
-export interface SessionSummary {
-  model?: string;
-  effort?: string;
-  permissionMode?: string;
-  tools?: string[];
-  denyTools: string[];
-  allow: string[];
-  deny: string[];
-  mcp: string[];
-  plugins: string[];
-  skills?: string[];
-  memory: boolean;
 }
 
 export function summarizeSession(session: ResolvedSession): SessionSummary {
@@ -851,26 +837,6 @@ export function shellAccess(session: ResolvedSession): string | null {
   );
 }
 
-/** A session's capabilities as label and text pairs, for `dwa role show` and the panes. */
-export function capabilityLines(summary: SessionSummary): [string, string][] {
-  const list = (items: string[]) => items.join(", ") || "none";
-  const lines: [string, string][] = [];
-  if (summary.model) lines.push(["model", summary.model]);
-  if (summary.effort) lines.push(["effort", summary.effort]);
-  if (summary.permissionMode) lines.push(["permissions", summary.permissionMode]);
-  if (summary.tools) lines.push(["tools", `only ${list(summary.tools)}`]);
-  else if (summary.denyTools.length > 0)
-    lines.push(["tools", `all except ${list(summary.denyTools)}`]);
-  else lines.push(["tools", "all"]);
-  if (summary.allow.length > 0) lines.push(["allow", list(summary.allow)]);
-  if (summary.deny.length > 0) lines.push(["deny", list(summary.deny)]);
-  lines.push(["mcp", list(summary.mcp)]);
-  lines.push(["plugins", list(summary.plugins)]);
-  lines.push(["skills", summary.skills ? list(summary.skills) : "all project skills"]);
-  if (summary.memory) lines.push(["memory", "on"]);
-  return lines;
-}
-
 /**
  * Everything wrong with the roles as configured: each role file, the main session and the
  * agents started with the workspace are resolved as they would be at start. Empty when all is well.
@@ -930,3 +896,5 @@ export function scopeNotes(ctx: RoleContext): string[] {
   }
   return notes;
 }
+
+export { capabilityLines, type SessionSummary };
