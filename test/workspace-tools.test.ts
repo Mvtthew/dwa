@@ -592,7 +592,8 @@ describe("the leader mode switch", () => {
     expect(await workspace.capsInfo()).toEqual({
       subleaders: 3,
       workers: 4,
-      project: { subleaders: false, workers: false },
+      personal: {},
+      project: {},
     });
     expect(await workspace.setCaps({ subleaders: 3, workers: 4 })).toMatchObject({ workers: 4 });
     expect(existsSync(personal())).toBe(false);
@@ -608,13 +609,29 @@ describe("the leader mode switch", () => {
       workspace.spawn({ name: "two", role: "explore", task: "x", from: "id-1" }),
     ).rejects.toThrow("1 is the most at a time");
 
-    // What the project's file sets is changed there.
+    // The project's file wins, and what it sets is changed there; the personal number is kept.
     saveMain({ max_subleaders: 2 }, "test", "project", { projectRoot: dir, env });
     expect(await workspace.capsInfo()).toMatchObject({
       subleaders: 2,
-      project: { subleaders: true, workers: false },
+      personal: { workers: 1 },
+      project: { subleaders: 2 },
     });
-    await expect(workspace.setCaps({ subleaders: 5 })).rejects.toThrow("[main] max_subleaders = 2");
+    expect(
+      await workspace.setCaps({ subleaders: 5, workers: 2, project: { subleaders: 6 } }),
+    ).toEqual({
+      subleaders: 6,
+      workers: 2,
+      personal: { subleaders: 5, workers: 2 },
+      project: { subleaders: 6 },
+    });
+    expect(readFileSync(join(dir, ".dwa", "config.toml"), "utf8")).toContain(
+      "\nmax_subleaders = 6\n",
+    );
+    expect(readFileSync(personal(), "utf8")).toBe("[main]\nmax_workers = 2\nmax_subleaders = 5\n");
+    // A number the project's file does not set is not put there.
+    await expect(workspace.setCaps({ project: { workers: 9 } })).rejects.toThrow(
+      "does not set [main] max_workers",
+    );
   });
 
   test("the limits on cost are written to the personal config, sorted, and taken away again", async () => {

@@ -383,7 +383,8 @@ describe("the menu", () => {
         "/main/caps": () => ({
           subleaders: 3,
           workers: 4,
-          project: { subleaders: false, workers: false },
+          personal: {},
+          project: {},
         }),
       });
       const screen = await leaderScreen(api);
@@ -405,15 +406,27 @@ describe("the menu", () => {
         "/main/caps": () => ({
           subleaders: 2,
           workers: 4,
-          project: { subleaders: true, workers: true },
+          personal: { workers: 5 },
+          project: { subleaders: 2, workers: 4 },
         }),
       });
       const screen = await leaderScreen(api);
       expect(screen.title).toBe("Leader mode: off");
-      expect([...buttons(screen).keys()]).toEqual(["Close"]);
-      // The limits the project sets are said, not asked for.
-      expect(screen.rows.some((row) => row.kind === "input")).toBe(false);
-      expect(JSON.stringify(screen.rows)).toContain("[main] max_subleaders");
+      expect([...buttons(screen).keys()]).toEqual(["Save the limits", "Close"]);
+      // A limit the project sets has a field for each file, and a line on which one holds.
+      expect(screen.rows.flatMap((row) => (row.kind === "input" ? [row.key] : []))).toEqual([
+        "project.subleaders",
+        "subleaders",
+        "project.workers",
+        "workers",
+      ]);
+      expect(screen.values).toEqual({
+        subleaders: "3",
+        "project.subleaders": "2",
+        workers: "5",
+        "project.workers": "4",
+      });
+      expect(JSON.stringify(screen.rows)).toContain("[main] max_subleaders, and its number wins");
     });
 
     test("takes how many sessions run at a time, and saves without a restart", async () => {
@@ -423,18 +436,26 @@ describe("the menu", () => {
         "/state": () => state(),
         "/main/caps": (body) => {
           if (Object.keys(body).length === 0) {
-            return { subleaders: 3, workers: 4, project: { subleaders: false, workers: true } };
+            return { subleaders: 3, workers: 6, personal: {}, project: { workers: 6 } };
           }
           sent.push(body);
-          return { subleaders: 5, workers: 4, project: { subleaders: false, workers: true } };
+          return {
+            subleaders: 5,
+            workers: 6,
+            personal: { subleaders: 5 },
+            project: { workers: 6 },
+          };
         },
       });
       const screen = await leaderScreen(api);
-      expect(screen.values).toEqual({ subleaders: "3", workers: "4" });
-      // Only the number the project leaves open is a field.
+      expect(screen.values).toEqual({ subleaders: "3", workers: "4", "project.workers": "6" });
       expect(screen.rows.flatMap((row) => (row.kind === "input" ? [row.key] : []))).toEqual([
         "subleaders",
+        "project.workers",
+        "workers",
       ]);
+      expect(JSON.stringify(screen.rows)).toContain("[main] max_workers");
+      expect(JSON.stringify(screen.rows)).not.toContain("[main] max_subleaders");
       await expect(press(screen, "Save the limits", { subleaders: "many" })).rejects.toThrow(
         "Give a whole number from 1 to 20.",
       );
@@ -442,9 +463,12 @@ describe("the menu", () => {
         "from 1 to 20",
       );
       const done = await press(screen, "Save the limits", { subleaders: " 5 " });
-      expect(sent).toEqual([{ subleaders: 5, workers: undefined }]);
+      expect(sent).toEqual([
+        { subleaders: 5, workers: 4, project: { subleaders: undefined, workers: 6 } },
+      ]);
       expect("to" in done && done.to.title).toBe("Limits saved");
       expect(JSON.stringify(done)).toContain("nothing was restarted");
+      expect(JSON.stringify(done)).toContain("the project's in its .dwa/config.toml");
     });
   });
 });

@@ -2866,46 +2866,63 @@ export class Workspace {
   /** How many sessions may run at a time when work is handed over, as the config is now. */
   async capsInfo(): Promise<CapsInfo> {
     const config = await this.deps.loadConfig();
-    const project = ownMain("project", this.roleContext());
+    const own = (where: "user" | "project") => {
+      const main = ownMain(where, this.roleContext());
+      const numbers: { subleaders?: number; workers?: number } = {};
+      if (typeof main.max_subleaders === "number") numbers.subleaders = main.max_subleaders;
+      if (typeof main.max_workers === "number") numbers.workers = main.max_workers;
+      return numbers;
+    };
     return {
       subleaders: config.main.max_subleaders ?? DEFAULT_MAX_SUBLEADERS,
       workers: config.main.max_workers ?? DEFAULT_MAX_WORKERS,
-      project: {
-        subleaders: project.max_subleaders !== undefined,
-        workers: project.max_workers !== undefined,
-      },
+      personal: own("user"),
+      project: own("project"),
     };
   }
 
   /**
-   * Changes those numbers: `[main] max_subleaders` and `max_workers` in the personal config.
-   * No session is restarted for it: the numbers are read at every start of an agent, so the
-   * next one is held to the new ones, and what runs already is left alone.
+   * Changes those numbers: `[main] max_subleaders` and `max_workers` in the personal config,
+   * and in the project's config for a number that file sets already (it wins over the personal
+   * one, so both are kept). No session is restarted for it: the numbers are read at every start
+   * of an agent, so the next one is held to the new ones, and what runs already is left alone.
    */
   async setCaps(request: CapsRequest): Promise<CapsInfo> {
     const info = await this.capsInfo();
-    const changes: { max_subleaders?: number; max_workers?: number } = {};
+    type Changes = { max_subleaders?: number; max_workers?: number };
+    const changes: { user: Changes; project: Changes } = { user: {}, project: {} };
+    const defaults = { subleaders: DEFAULT_MAX_SUBLEADERS, workers: DEFAULT_MAX_WORKERS };
     const take = (
-      key: "max_subleaders" | "max_workers",
+      where: "user" | "project",
       what: "subleaders" | "workers",
       value: number | undefined,
     ) => {
-      if (value === undefined || value === info[what]) return;
+      if (value === undefined) return;
+      const key = what === "subleaders" ? "max_subleaders" : "max_workers";
+      const set = (where === "user" ? info.personal : info.project)[what];
+      // A number that is the default already is not written into a file that sets none.
+      if (value === (set ?? (where === "user" ? defaults[what] : undefined))) return;
       if (!Number.isInteger(value) || value < 1 || value > 20) {
         throw new WorkspaceError("Give a whole number from 1 to 20.");
       }
-      if (info.project[what]) {
+      if (where === "project" && set === undefined) {
         throw new WorkspaceError(
-          `The project's config.toml sets this ([main] ${key} = ${info[what]}), which wins over your personal one. Change it there.`,
+          `The project's config.toml does not set [main] ${key}; your personal number holds.`,
         );
       }
-      changes[key] = value;
+      changes[where][key] = value;
     };
-    take("max_subleaders", "subleaders", request.subleaders);
-    take("max_workers", "workers", request.workers);
-    if (Object.keys(changes).length === 0) return info;
-    saveMain(changes, "limits on agents", "user", this.roleContext(), new Date(this.now()));
-    return this.capsInfo();
+    take("user", "subleaders", request.subleaders);
+    take("user", "workers", request.workers);
+    take("project", "subleaders", request.project?.subleaders);
+    take("project", "workers", request.project?.workers);
+    let changed = false;
+    for (const where of ["user", "project"] as const) {
+      if (Object.keys(changes[where]).length === 0) continue;
+      saveMain(changes[where], "limits on agents", where, this.roleContext(), new Date(this.now()));
+      changed = true;
+    }
+    return changed ? this.capsInfo() : info;
   }
 
   /**

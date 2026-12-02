@@ -172,17 +172,24 @@ export interface LeaderInfo {
 
 /** How many sessions may run at a time when work is handed over, as the config files are now. */
 export interface CapsInfo {
-  /** Sessions that lead a part, under the main session. */
+  /** Sessions that lead a part, under the main session: the number that holds. */
   subleaders: number;
-  /** Agents of its own that any leading session has, the main one included. */
+  /** Agents of its own that any leading session has, the main one included: the number that holds. */
   workers: number;
-  /** Which of the two the project's config sets: that file wins, so it is changed there. */
-  project: { subleaders: boolean; workers: boolean };
+  /** What the personal config sets, if anything. */
+  personal: CapsRequestNumbers;
+  /** What the project's config sets, if anything: that file wins over the personal one. */
+  project: CapsRequestNumbers;
 }
 
-export interface CapsRequest {
+export interface CapsRequestNumbers {
   subleaders?: number;
   workers?: number;
+}
+
+/** New numbers for the personal config, and for the project's where that file sets one. */
+export interface CapsRequest extends CapsRequestNumbers {
+  project?: CapsRequestNumbers;
 }
 
 /** The amounts at which the workspace warns about what has been spent, as the config files are now. */

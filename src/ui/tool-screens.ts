@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_SUBLEADERS, DEFAULT_MAX_WORKERS } from "../shared/constants.ts";
 // The "Agent tools" dialog: what one session can use, switches to block or allow each thing,
 // and the three ways to save a change. Rows and requests only, like the other screens.
 
@@ -408,50 +409,67 @@ export async function toolsPickScreen(api: WizardApi): Promise<Screen> {
  */
 /**
  * The rows of the leader mode screen for how many sessions run at a time, and the values they
- * start with. A number the project's config sets is said, not asked for.
+ * start with. Each number is a field for the personal config; one the project's config sets has
+ * a second field for that file, and a line that says which of the two holds.
  */
 function capsRows(api: WizardApi, caps: CapsInfo): { rows: Row[]; values: Values } {
-  const fixed = (key: string, value: number): Row => ({
-    kind: "note",
-    text: `${value}, set in the project's .dwa/config.toml ([main] ${key}); change it there.`,
-  });
-  const number = (text: string | undefined, now: number): number => {
+  const defaults = { subleaders: DEFAULT_MAX_SUBLEADERS, workers: DEFAULT_MAX_WORKERS };
+  const values: Values = {};
+  const field = (key: "subleaders" | "workers", name: string, label: string): Row[] => {
+    values[key] = String(caps.personal[key] ?? defaults[key]);
+    const project = caps.project[key];
+    if (project === undefined) return [{ kind: "input", key, label }];
+    values[`project.${key}`] = String(project);
+    return [
+      { kind: "input", key: `project.${key}`, label: `${label}: this project` },
+      { kind: "input", key, label: `${label}: yours, for every project` },
+      {
+        kind: "note",
+        text: `The project's .dwa/config.toml sets [main] ${name}, and its number wins here over yours.`,
+      },
+    ];
+  };
+  const number = (text: string | undefined, now: string | undefined): number => {
     const value = Number((text ?? "").trim() || now);
     if (!Number.isInteger(value) || value < 1 || value > 20) {
       throw new Error("Give a whole number from 1 to 20.");
     }
     return value;
   };
-  const save = async (values: Values): Promise<Outcome> => {
+  const save = async (given: Values): Promise<Outcome> => {
+    const read = (key: string) => number(given[key], values[key]);
+    const inProject = caps.project.subleaders !== undefined || caps.project.workers !== undefined;
     const result = await api.call<CapsInfo>("POST", "/main/caps", {
-      subleaders: caps.project.subleaders ? undefined : number(values.subleaders, caps.subleaders),
-      workers: caps.project.workers ? undefined : number(values.workers, caps.workers),
+      subleaders: read("subleaders"),
+      workers: read("workers"),
+      ...(inProject
+        ? {
+            project: {
+              subleaders:
+                caps.project.subleaders === undefined ? undefined : read("project.subleaders"),
+              workers: caps.project.workers === undefined ? undefined : read("project.workers"),
+            },
+          }
+        : {}),
     });
     return {
       to: doneScreen("Limits saved", [
-        `At most ${result.subleaders} ${result.subleaders === 1 ? "session that leads" : "sessions that lead"} a part, and ${result.workers} ${result.workers === 1 ? "agent" : "agents"} for each leading session.`,
-        "Saved in your personal config. They hold from the next agent that is started; nothing was restarted.",
+        `In this project, at most ${result.subleaders} ${result.subleaders === 1 ? "session that leads" : "sessions that lead"} a part, and ${result.workers} ${result.workers === 1 ? "agent" : "agents"} for each leading session.`,
+        `${inProject ? "Your numbers are saved in your personal config, the project's in its .dwa/config.toml." : "Saved in your personal config."} They hold from the next agent that is started; nothing was restarted.`,
       ]),
     };
   };
-  const both = caps.project.subleaders && caps.project.workers;
-  return {
-    rows: [
-      { kind: "heading", text: "How many run at a time" },
-      {
-        kind: "note",
-        text: "A start beyond these is refused, and the session that asked is told what is running.\nThe steps of a workflow and the agents you start yourself are not counted.",
-      },
-      caps.project.subleaders
-        ? fixed("max_subleaders", caps.subleaders)
-        : { kind: "input", key: "subleaders", label: "Sessions that lead a part" },
-      caps.project.workers
-        ? fixed("max_workers", caps.workers)
-        : { kind: "input", key: "workers", label: "Agents of each leading session" },
-      ...(both ? [] : [{ kind: "button", label: "Save the limits", run: save } as Row]),
-    ],
-    values: { subleaders: String(caps.subleaders), workers: String(caps.workers) },
-  };
+  const rows: Row[] = [
+    { kind: "heading", text: "How many run at a time" },
+    {
+      kind: "note",
+      text: "A start beyond these is refused, and the session that asked is told what is running.\nThe steps of a workflow and the agents you start yourself are not counted.",
+    },
+    ...field("subleaders", "max_subleaders", "Sessions that lead a part"),
+    ...field("workers", "max_workers", "Agents of each leading session"),
+    { kind: "button", label: "Save the limits", run: save },
+  ];
+  return { rows, values };
 }
 
 export async function leaderScreen(api: WizardApi): Promise<Screen> {
