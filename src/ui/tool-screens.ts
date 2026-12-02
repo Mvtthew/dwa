@@ -18,7 +18,17 @@ import type {
   ToolsSaveResult,
   WorkspaceState,
 } from "../shared/protocol.ts";
-import type { ToolChange } from "../shared/tools.ts";
+import {
+  addFigures,
+  ago,
+  type Figures,
+  figures,
+  hasRecord,
+  serverFigures,
+  sinceLine,
+  usageHint,
+} from "../shared/tool-usage.ts";
+import type { ToolChange, ToolRow } from "../shared/tools.ts";
 import { OFF, ON, type Outcome, type Row, type Screen, type Values } from "./wizard.ts";
 import type { WizardApi } from "./wizards.ts";
 
@@ -28,6 +38,8 @@ interface Local {
   rules: { list: "allow" | "deny"; rule: string }[];
   /** Servers whose single tools are shown. */
   expanded: string[];
+  /** Groups whose switched-off rows are shown: "tools", or a server's name after "server:". */
+  opened: string[];
 }
 
 const close: Row = { kind: "button", label: "Close", run: () => ({ close: true }) };
@@ -39,6 +51,29 @@ const serverToolKey = (server: string, name: string) => `st:${server}:${name}`;
 const ruleKey = (list: string, rule: string) => `rule:${list}:${rule}`;
 
 const onOff = (on: boolean) => (on ? ON : OFF);
+
+type CheckRow = Extract<Row, { kind: "check" }>;
+
+/** How far the rows under a header stand in. */
+const INDENT = "   ";
+
+/** The tone of "never" on a thing that is switched on: it is what the figures are looked at for. */
+const NEVER = "attention" as const;
+
+/**
+ * What a header over switched-off rows says of them: nothing when no session asked for any,
+ * otherwise how often they ran while they were on and how often a call was refused.
+ */
+export function asked(fig: Figures, now: number | null): string {
+  if (now === null) return "";
+  const parts: string[] = [];
+  if (fig.runs > 0 && fig.lastRun !== null)
+    parts.push(`used ${fig.runs}x, ${ago(fig.lastRun, now)}`);
+  if (fig.refused > 0 && fig.lastRefused !== null) {
+    parts.push(`refused ${fig.refused}x, ${ago(fig.lastRefused, now)}`);
+  }
+  return parts.join(" · ");
+}
 
 /** The switches as they are before the user touches them, by row key. */
 function initialValues(info: ToolsInfo, local: Local): Values {
@@ -207,24 +242,78 @@ function build(api: WizardApi, info: ToolsInfo, local: Local): Screen {
     });
   }
 
+  const { usage } = info;
+  const now = api.now?.() ?? Date.now();
+  // "never" only says something once the role's calls have been counted at all.
+  const marks = hasRecord(usage);
+  /** A switch with what the role's sessions did with the thing it switches. */
+  const counted = (fig: Figures, on: boolean): Pick<CheckRow, "hint" | "hintTone"> =>
+    // What is off and was never asked for says nothing: "never" is for what is on.
+    usage && (on || fig.runs > 0 || fig.refused > 0)
+      ? { hint: usageHint(fig, now), hintTone: marks && on && fig.runs === 0 ? NEVER : undefined }
+      : {};
+  /**
+   * The header over a group's switched-off rows. They are placed by what is saved, not by the
+   * switches, so that a row does not leave from under the cursor when it is switched.
+   */
+  const disabled = (group: string, indent: string, inside: Figures[], count: number): Row => {
+    const open = local.opened.includes(group);
+    return {
+      kind: "button",
+      label: `${indent}Disabled (${count}) ${open ? "⌄" : "›"}`,
+      hint: asked(addFigures(inside), usage ? now : null),
+      run: () => {
+        local.opened = open
+          ? local.opened.filter((name) => name !== group)
+          : [...local.opened, group];
+        return redraw();
+      },
+    };
+  };
+
   const toolsOrigin = view.mode === "only" ? view.origins.tools : view.origins.deny_tools;
+  const toolsOn = view.tools.filter((tool) => tool.on);
+  const toolsOff = view.tools.filter((tool) => !tool.on);
+  const unused = marks
+    ? toolsOn.filter((tool) => figures(usage, "tool", tool.name).runs === 0).length
+    : 0;
+  const summary = marks ? `${toolsOn.length} on, ${unused} never used` : "";
   rows.push(
-    { kind: "heading", text: `BUILT-IN TOOLS  ${from(toolsOrigin)}`.trimEnd() },
+    {
+      kind: "heading",
+      text: ["BUILT-IN TOOLS", from(toolsOrigin), summary].filter(Boolean).join("  "),
+    },
     {
       kind: "note",
-      text:
+      text: [
         view.mode === "only"
           ? "This session has only the ticked tools."
           : "This session has every tool that is not unticked, new ones included.",
+        sinceLine(usage),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     },
   );
-  for (const tool of view.tools) {
-    rows.push({
-      kind: "check",
-      key: toolKey(tool.name),
-      label: tool.name,
-      fixed: tool.fixed,
-    });
+  const toolRow = (tool: ToolRow, indent: string): Row => ({
+    kind: "check",
+    key: toolKey(tool.name),
+    label: `${indent}${tool.name}`,
+    fixed: tool.fixed,
+    ...counted(figures(usage, "tool", tool.name), tool.on),
+  });
+  for (const tool of toolsOn) rows.push(toolRow(tool, ""));
+  if (toolsOff.length > 0) {
+    rows.push(
+      disabled(
+        "tools",
+        "",
+        toolsOff.map((tool) => figures(usage, "tool", tool.name)),
+        toolsOff.length,
+      ),
+    );
+    if (local.opened.includes("tools"))
+      for (const tool of toolsOff) rows.push(toolRow(tool, INDENT));
   }
 
   rows.push({ kind: "note", text: "" }, { kind: "heading", text: "MCP SERVERS" });
@@ -234,13 +323,16 @@ function build(api: WizardApi, info: ToolsInfo, local: Local): Screen {
       ? `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"}`
       : "";
     const place = server.from === "project" ? "from the project" : "";
-    const hint = [place, count].filter(Boolean).join(" · ");
+    const whole = counted(serverFigures(usage, server.name), server.on);
+    // The figures before the ›: a hint that does not fit is cut at its end.
+    const hint = [place, count, whole.hint].filter(Boolean).join(" · ");
     rows.push({
       kind: "check",
       key: serverKey(server.name),
       label: server.name,
       fixed: server.fixed,
       hint: server.tools && !open ? `${hint} ›` : hint,
+      hintTone: whole.hintTone,
       more:
         server.tools && !open
           ? () => {
@@ -250,12 +342,22 @@ function build(api: WizardApi, info: ToolsInfo, local: Local): Screen {
           : undefined,
     });
     if (!open) continue;
-    for (const tool of server.tools ?? []) {
-      rows.push({
-        kind: "check",
-        key: serverToolKey(server.name, tool.name),
-        label: `   ${tool.name}`,
-      });
+    const of = (tool: ToolRow) => figures(usage, "tool", `mcp__${server.name}__${tool.name}`);
+    const serverTool = (tool: ToolRow, indent: string): Row => ({
+      kind: "check",
+      key: serverToolKey(server.name, tool.name),
+      label: `${indent}${tool.name}`,
+      ...counted(of(tool), server.on && tool.on),
+    });
+    const on = (server.tools ?? []).filter((tool) => tool.on);
+    const off = (server.tools ?? []).filter((tool) => !tool.on);
+    for (const tool of on) rows.push(serverTool(tool, INDENT));
+    if (off.length > 0) {
+      const group = `server:${server.name}`;
+      rows.push(disabled(group, INDENT, off.map(of), off.length));
+      if (local.opened.includes(group)) {
+        for (const tool of off) rows.push(serverTool(tool, INDENT + INDENT));
+      }
     }
   }
 
@@ -377,7 +479,7 @@ function build(api: WizardApi, info: ToolsInfo, local: Local): Screen {
 /** The dialog for one session, by name or id. */
 export async function toolsScreen(api: WizardApi, target: string): Promise<Screen> {
   const info = await api.call<ToolsInfo>("GET", `/tools?target=${encodeURIComponent(target)}`);
-  return build(api, info, { rules: [], expanded: [] });
+  return build(api, info, { rules: [], expanded: [], opened: [] });
 }
 
 /** Opened without a session: pick one first. */

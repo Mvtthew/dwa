@@ -142,6 +142,11 @@ describe("self-heal", () => {
     expect(text).toContain("- allow rules: Bash(ls *)");
     expect(text).toContain('- allow = ["Bash(ls *)"]   (from role developer)');
     expect(text).toContain("Bash: git push (no result followed");
+    // What every session of the role did, beside what this one was refused.
+    expect(text).toContain("### What the sessions of role developer have used");
+    expect(text).toMatch(/- switched on and never run: .*Bash/);
+    expect(text).toContain("- most used: nothing ran");
+    expect(text).toContain("- refused: Bash 1x (just now)");
     expect(text).toContain("in a change: role:developer");
     expect(text).toContain("# what the developer may do");
     expect(text).toContain("MCP servers in the catalogue (key mcp): github");

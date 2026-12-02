@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import { localVerdict } from "../src/cli/hook.ts";
 import { initProject } from "../src/cli/init.ts";
 import { Store } from "../src/daemon/db.ts";
+import { UsageDb } from "../src/daemon/usage-db.ts";
 import { Workspace } from "../src/daemon/workspace.ts";
 import { claudeProvider } from "../src/providers/claude/launch.ts";
 import { loadConfig } from "../src/shared/config.ts";
@@ -28,6 +30,7 @@ let tmux: FakeTmux;
 let store: Store;
 let workspace: Workspace;
 let clock: number;
+let personalUsage: UsageDb;
 /** Timers for giving a session its task; a test runs them by hand. */
 const taskTimers: (() => void)[] = [];
 
@@ -58,10 +61,12 @@ beforeEach(() => {
   tmux = new FakeTmux();
   taskTimers.length = 0;
   store = new Store(":memory:");
+  personalUsage = new UsageDb(":memory:");
   clock = 1_000_000;
   let id = 0;
   workspace = new Workspace({
     store,
+    personalUsage,
     run: tmux.run,
     provider: claudeProvider,
     projectRoot: dir,
@@ -735,5 +740,121 @@ describe("the leader mode switch", () => {
     await expect(workspace.setLeader({ on: false, when: "now" })).rejects.toThrow(
       "set in the project's config.toml",
     );
+  });
+});
+
+describe("what the sessions of a role have used", () => {
+  const call = (agent: AgentInfo, name: string, id: string, input: Record<string, unknown> = {}) =>
+    event(agent, name, { tool_name: "Bash", tool_use_id: id, tool_input: {}, ...input });
+  const rows = (role: string, source: "project" | "user" | "builtin" = "project") =>
+    store.roleUsage({ name: role, source }).rows;
+
+  test("a call counts when it has a result, not when it is announced", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "rev", role: "reviewer" });
+    call(agent, "PreToolUse", "a");
+    expect(rows("reviewer")).toEqual([]);
+    call(agent, "PostToolUse", "a");
+    call(agent, "PreToolUse", "b");
+    call(agent, "PostToolUseFailure", "b");
+    const [bash] = rows("reviewer");
+    expect(bash).toMatchObject({ kind: "tool", name: "Bash", runs: 2, refused: 0 });
+    expect(bash?.lastRun).toBe(clock);
+    expect(store.roleUsage({ name: "reviewer", source: "project" }).since).not.toBeNull();
+  });
+
+  test("a refused call counts once, as refused, whoever refused it", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "rev", role: "reviewer" });
+    // The hook refused it: the end of the turn does not count it again.
+    workspace.hook({
+      agentId: agent.id,
+      event: "PreToolUse",
+      input: { tool_name: "Write", tool_use_id: "a", tool_input: {} },
+      refused: "not given",
+    });
+    event(agent, "Stop");
+    expect(rows("reviewer")).toMatchObject([{ name: "Write", runs: 0, refused: 1 }]);
+    // Announced and never answered: the permissions refused it, or the user did.
+    call(agent, "PreToolUse", "b");
+    event(agent, "Stop");
+    call(agent, "PreToolUse", "c", { tool_name: "Edit" });
+    call(agent, "PermissionDenied", "c", { tool_name: "Edit" });
+    event(agent, "Stop");
+    expect(rows("reviewer")).toMatchObject([
+      { name: "Bash", runs: 0, refused: 1 },
+      { name: "Edit", runs: 0, refused: 1 },
+      { name: "Write", runs: 0, refused: 1 },
+    ]);
+  });
+
+  test("a skill is counted under its own name, also when its call never ran", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "rev", role: "reviewer" });
+    const skill = { tool_name: "Skill", tool_input: { skill: "/code-review" } };
+    call(agent, "PreToolUse", "a", skill);
+    call(agent, "PostToolUse", "a", skill);
+    call(agent, "PreToolUse", "b", skill);
+    event(agent, "Stop");
+    expect(rows("reviewer")).toMatchObject([
+      { kind: "skill", name: "code-review", runs: 1, refused: 1 },
+    ]);
+  });
+
+  test("a session without a role is not counted", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "plain" });
+    call(agent, "PreToolUse", "a");
+    call(agent, "PostToolUse", "a");
+    const all = store.roleUsage({ name: "", source: "project" });
+    expect(all.since).toBeNull();
+  });
+
+  test("a personal role is counted in the personal store too, a project role is not", async () => {
+    mkdirSync(join(dir, "home", "dwa", "roles"), { recursive: true });
+    writeFileSync(join(dir, "home", "dwa", "roles", "mine.toml"), 'description = "mine"\n');
+    await workspace.up();
+    const mine = await workspace.spawn({ name: "m", role: "mine" });
+    const rev = await workspace.spawn({ name: "rev", role: "reviewer" });
+    expect(store.getRoleSource(mine.id)).toBe("user");
+    expect(store.getRoleSource(rev.id)).toBe("project");
+    for (const agent of [mine, rev]) {
+      call(agent, "PreToolUse", "a");
+      call(agent, "PostToolUse", "a");
+    }
+    expect(rows("mine", "user")).toMatchObject([{ name: "Bash", runs: 1 }]);
+    expect(personalUsage.read({ name: "mine", source: "user" }).rows).toMatchObject([
+      { name: "Bash", runs: 1 },
+    ]);
+    expect(personalUsage.read({ name: "reviewer", source: "project" }).rows).toEqual([]);
+    // Another project's daemon counted for the same role: the dialog shows the sum.
+    personalUsage.add({ name: "mine", source: "user" }, { kind: "tool", name: "Bash" }, "run", 5);
+    expect((await workspace.toolsInfo("m")).usage?.rows).toMatchObject([{ name: "Bash", runs: 2 }]);
+    expect((await workspace.toolsInfo("rev")).usage).toMatchObject({
+      role: "reviewer",
+      source: "project",
+      rows: [{ name: "Bash", runs: 1 }],
+    });
+  });
+
+  test("the role's place is found again at a restart", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "rev", role: "reviewer" });
+    store.setRoleSource(agent.id, null);
+    expect(await workspace.restart("rev")).toBe("restarted");
+    expect(store.getRoleSource(agent.id)).toBe("project");
+  });
+
+  test("a personal store that fails takes nothing from the hook", async () => {
+    await workspace.up();
+    mkdirSync(join(dir, "home", "dwa", "roles"), { recursive: true });
+    writeFileSync(join(dir, "home", "dwa", "roles", "mine.toml"), 'description = "mine"\n');
+    const mine = await workspace.spawn({ name: "m", role: "mine" });
+    personalUsage.add = () => {
+      throw new Error("disk full");
+    };
+    call(mine, "PreToolUse", "a");
+    expect(() => call(mine, "PostToolUse", "a")).not.toThrow();
+    expect(rows("mine", "user")).toMatchObject([{ name: "Bash", runs: 1 }]);
   });
 });

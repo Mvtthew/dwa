@@ -83,8 +83,10 @@ export type Row =
       kind: "check";
       key: string;
       label: string;
-      /** Shown dimmed after the label. */
+      /** Shown dimmed after the label; after `fixed` when the row has both. */
       hint?: string;
+      /** Shows the hint in this tone instead of dimmed, for one that asks to be read. */
+      hintTone?: Tone;
       /** Says why the row cannot be switched; it is then shown but not changed. */
       fixed?: string;
       /** More about this row, reached with → or a click on the hint (which should end in ›). */
@@ -106,7 +108,36 @@ export type Row =
       /** Pieces of text put in at the cursor by a click, or by alt and the piece's number. */
       inserts?: { label: string; text: string }[];
     }
-  | { kind: "choice"; key: string; label: string; options: { value: string; label: string }[] };
+  | { kind: "choice"; key: string; label: string; options: { value: string; label: string }[] }
+  | {
+      /**
+       * Lists side by side, each under its heading, with one item of one list having the
+       * keyboard: ↑↓ move in a list, ←→ go to the list beside it, enter or a click runs the
+       * item. Where the form is too narrow the lists stand one under the other. The line under
+       * them shows the `note` of the item the keyboard is on.
+       */
+      kind: "columns";
+      columns: Column[];
+    };
+
+export interface Column {
+  heading: string;
+  /** Shown dimmed in a list without items. */
+  empty?: string;
+  items: ColumnItem[];
+}
+
+export interface ColumnItem {
+  label: string;
+  /** More about the item than its cell has room for. */
+  note?: string;
+  /** "bad" for an item that something is wrong with; the note is then shown in that tone too. */
+  tone?: Tone;
+  run: (values: Values) => Outcome | Promise<Outcome>;
+}
+
+/** Below this width of the form, lists that would stand side by side stand under each other. */
+export const COLUMNS_MIN_WIDTH = 56;
 
 export interface Screen {
   title: string;
@@ -124,9 +155,17 @@ interface RowNode {
   chips?: TextRenderable[];
   /** The hint of a check row, which is clicked on its own. */
   aside?: TextRenderable;
+  /** The items of a columns row, by list. */
+  cells?: TextRenderable[][];
+  /** The line under a columns row for the note of the item with the keyboard. */
+  note?: TextRenderable;
+  /** A columns row whose lists stand one under the other. */
+  stacked?: boolean;
+  /** The width of one list of a columns row. */
+  cellWidth?: number;
 }
 
-const FOCUSABLE = new Set(["button", "input", "text", "choice", "check"]);
+const FOCUSABLE = new Set(["button", "input", "text", "choice", "check", "columns"]);
 
 export const ON = "on";
 export const OFF = "off";
@@ -180,8 +219,44 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
   let built = 0;
   let message: { text: string; tone: Tone } | null = null;
 
+  /** The item of a columns row that has the keyboard while the row has it. */
+  let cell = { col: 0, at: 0 };
+
   const focusable = () =>
-    nodes.flatMap((node, index) => (FOCUSABLE.has(node.row.kind) ? [index] : []));
+    nodes.flatMap((node, index) =>
+      FOCUSABLE.has(node.row.kind) &&
+      // Lists without a single item have nothing to put the keyboard on.
+      (node.row.kind !== "columns" || node.row.columns.some((column) => column.items.length > 0))
+        ? [index]
+        : [],
+    );
+
+  /** The lists of a columns row that have items, in order. */
+  const filled = (columns: Column[]) =>
+    columns.flatMap((column, col) => (column.items.length > 0 ? [col] : []));
+
+  /** Puts `cell` on an item that exists, as near as can be to where it was. */
+  const settle = (columns: Column[]) => {
+    const cols = filled(columns);
+    if (cols.length === 0) return;
+    const col = cols.includes(cell.col) ? cell.col : (cols[0] ?? 0);
+    const last = (columns[col]?.items.length ?? 1) - 1;
+    cell = { col, at: Math.min(Math.max(cell.at, 0), last) };
+  };
+
+  /**
+   * Where the keyboard lands in a columns row it comes into: at the top coming down, at the
+   * bottom coming up. Side by side that is in the list it was in last; stacked, in the first
+   * or the last list.
+   */
+  const enter = (node: RowNode, delta: number) => {
+    if (node.row.kind !== "columns") return;
+    const { columns } = node.row;
+    const cols = filled(columns);
+    if (node.stacked) cell.col = (delta > 0 ? cols[0] : cols[cols.length - 1]) ?? 0;
+    settle(columns);
+    cell.at = delta > 0 ? 0 : (columns[cell.col]?.items.length ?? 1) - 1;
+  };
 
   const paint = () => {
     const width = Math.max(10, options.width());
@@ -207,11 +282,39 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
       } else if (row.kind === "check" && node.text) {
         const box = values[row.key] === ON ? "[x]" : "[ ]";
         const label = `${box} ${row.label}`;
-        const hint = fit(row.fixed ?? row.hint ?? "", Math.max(0, width - label.length - 6));
+        const hint = fit(
+          [row.fixed, row.hint].filter(Boolean).join(" · "),
+          Math.max(0, width - label.length - 6),
+        );
         node.text.content = styled([
           [mark, ...(here ? [reverse(bold(` ${label} `))] : [" ", row.fixed ? dim(label) : label])],
         ]);
-        if (node.aside) node.aside.content = styled([[dim(`  ${hint}`)]]);
+        if (node.aside) {
+          node.aside.content = styled([
+            [row.hintTone ? tone(row.hintTone, `  ${hint}`) : dim(`  ${hint}`)],
+          ]);
+        }
+      } else if (row.kind === "columns" && node.cells) {
+        const room = Math.max(4, (node.cellWidth ?? width) - 5);
+        row.columns.forEach((column, col) => {
+          column.items.forEach((item, at) => {
+            const text = node.cells?.[col]?.[at];
+            if (!text) return;
+            const label = fit(item.label, room);
+            // The keyboard's item is in inverse video; colour only says something is wrong.
+            text.content =
+              here && cell.col === col && cell.at === at
+                ? styled([[accent("▌ "), reverse(bold(` ${label} `))]])
+                : styled([["   ", item.tone ? tone(item.tone, label) : label]]);
+          });
+        });
+        const item = here ? row.columns[cell.col]?.items[cell.at] : undefined;
+        if (node.note) {
+          const line = fit(item?.note ?? "", width - 3);
+          node.note.content = styled([
+            ["   ", item?.tone && item.tone !== "good" ? tone(item.tone, line) : dim(line)],
+          ]);
+        }
       } else if (row.kind === "note" && row.live && node.text) {
         const lines = row.live(values).split("\n");
         node.text.content = styled(
@@ -255,16 +358,19 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
     const hints =
       focused?.kind === "check"
         ? `click, or ↑↓ · space switches${focused.more ? " · → shows more" : ""} · esc goes back`
-        : focused?.kind === "text"
-          ? `type here · tab moves on${focused.inserts?.length ? " · alt and a number puts a piece in" : ""} · esc goes back`
-          : "click, or ↑↓ and enter · ←→ changes a choice · esc goes back";
+        : focused?.kind === "columns"
+          ? `click, or ↑↓ and enter${nodes[focus]?.stacked ? "" : " · ←→ changes column"} · esc goes back`
+          : focused?.kind === "text"
+            ? `type here · tab moves on${focused.inserts?.length ? " · alt and a number puts a piece in" : ""} · esc goes back`
+            : "click, or ↑↓ and enter · ←→ changes a choice · esc goes back";
     options.status(message, hints);
   };
 
   const setFocus = (index: number) => {
     focus = index;
     const node = nodes[index];
-    if (node) list.scrollChildIntoView(node.box);
+    // Of lists, the item itself: they may be taller than what the form shows.
+    if (node) list.scrollChildIntoView(node.cells?.[cell.col]?.[cell.at] ?? node.box);
     paint();
   };
 
@@ -281,13 +387,54 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
     const order = focusable();
     if (order.length === 0) return;
     const next = order[moveCursor(order.indexOf(focus), delta, order.length)];
-    if (next !== undefined) setFocus(next);
+    if (next === undefined) return;
+    const node = nodes[next];
+    if (node && next !== focus) enter(node, delta);
+    setFocus(next);
+  };
+
+  /** ↑ and ↓ in a columns row: the next item, through every list when they are stacked. */
+  const moveCell = (node: RowNode, delta: number) => {
+    if (node.row.kind !== "columns") return;
+    const { columns } = node.row;
+    const at = cell.at + delta;
+    if (at >= 0 && at < (columns[cell.col]?.items.length ?? 0)) {
+      cell.at = at;
+      setFocus(focus);
+      return;
+    }
+    const cols = filled(columns);
+    const beside = node.stacked ? cols[cols.indexOf(cell.col) + delta] : undefined;
+    if (beside === undefined) {
+      move(delta);
+      return;
+    }
+    cell = { col: beside, at: delta > 0 ? 0 : (columns[beside]?.items.length ?? 1) - 1 };
+    setFocus(focus);
+  };
+
+  /** ← and → in a columns row: the same line of the list beside, or its last one. */
+  const moveColumn = (node: RowNode, delta: number) => {
+    if (node.row.kind !== "columns" || node.stacked) return;
+    const cols = filled(node.row.columns);
+    const beside = cols[cols.indexOf(cell.col) + delta];
+    if (beside === undefined) return;
+    cell.col = beside;
+    settle(node.row.columns);
+    setFocus(focus);
   };
 
   const activate = async (index: number) => {
     const row = nodes[index]?.row;
     if (busy) return;
-    const run = row?.kind === "button" ? row.run : row?.kind === "check" ? row.more : undefined;
+    const run =
+      row?.kind === "button"
+        ? row.run
+        : row?.kind === "check"
+          ? row.more
+          : row?.kind === "columns"
+            ? row.columns[cell.col]?.items[cell.at]?.run
+            : undefined;
     if (!run) return;
     busy = true;
     message = { text: "…", tone: "muted" };
@@ -373,6 +520,62 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
       box.add(text);
       box.add(aside);
       return { row, box, text, aside };
+    }
+    if (row.kind === "columns") {
+      const width = Math.max(10, options.width());
+      const stacked = width < COLUMNS_MIN_WIDTH || row.columns.length < 2;
+      const cellWidth = stacked ? width : Math.floor(width / row.columns.length);
+      // A list is its heading and its items, or the one line that says it has none.
+      const tall = (column: Column) => 1 + Math.max(1, column.items.length);
+      const heights = row.columns.map(tall);
+      const height = stacked
+        ? heights.reduce((sum, one) => sum + one + 1, 0)
+        : Math.max(...heights) + 1;
+      const box = new BoxRenderable(renderer, {
+        id,
+        // The lists and, under them, the line for the note of the item with the keyboard.
+        height: height + 1,
+        flexShrink: 0,
+        flexDirection: "column",
+      });
+      const lists = new BoxRenderable(renderer, {
+        id: `${id}-lists`,
+        height,
+        flexShrink: 0,
+        flexDirection: stacked ? "column" : "row",
+      });
+      const cells = row.columns.map((column, col) => {
+        const part = new BoxRenderable(renderer, {
+          id: `${id}-col-${col}`,
+          width: cellWidth,
+          height: stacked ? tall(column) + 1 : height,
+          flexShrink: 0,
+          flexDirection: "column",
+        });
+        const heading = createText(renderer, `${id}-col-${col}-heading`, 1);
+        heading.content = styled([[bold(fit(column.heading, cellWidth - 1))]]);
+        part.add(heading);
+        if (column.items.length === 0) {
+          const none = createText(renderer, `${id}-col-${col}-none`, 1);
+          none.content = styled([[dim(`   ${fit(column.empty ?? "", cellWidth - 4)}`)]]);
+          part.add(none);
+        }
+        const texts = column.items.map((_, at) => {
+          const text = createText(renderer, `${id}-col-${col}-${at}`, 1, false);
+          text.onMouseDown = () => {
+            cell = { col, at };
+            void activate(index);
+          };
+          part.add(text);
+          return text;
+        });
+        lists.add(part);
+        return texts;
+      });
+      const note = createText(renderer, `${id}-note`, 1);
+      box.add(lists);
+      box.add(note);
+      return { row, box, cells, note, stacked, cellWidth };
     }
     if (row.kind === "text") {
       const inserts = row.inserts ?? [];
@@ -525,7 +728,10 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
     } else {
       list.scrollTop = 0;
       focus = order[0] ?? -1;
+      cell = { col: 0, at: 0 };
     }
+    const landed = nodes[focus]?.row;
+    if (landed?.kind === "columns") settle(landed.columns);
     paint();
   }
 
@@ -545,6 +751,17 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
       event.preventDefault();
       nodes[focus]?.area?.insertText(insert.text);
       return true;
+    }
+    const node = nodes[focus];
+    if (node && row?.kind === "columns") {
+      if (event.name === "down" || event.name === "up") {
+        moveCell(node, event.name === "down" ? 1 : -1);
+        return true;
+      }
+      if (event.name === "left" || event.name === "right") {
+        moveColumn(node, event.name === "left" ? -1 : 1);
+        return true;
+      }
     }
     if (event.name === "down") {
       move(1);
@@ -573,7 +790,7 @@ export function createForm(renderer: CliRenderer, options: FormOptions): Form {
       }
     }
     if (event.name === "return" || event.name === "enter" || event.name === "linefeed") {
-      if (row?.kind === "button") void activate(focus);
+      if (row?.kind === "button" || row?.kind === "columns") void activate(focus);
       else if (row?.kind === "check") toggle(focus);
       else move(1);
       return true;

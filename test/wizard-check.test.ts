@@ -8,8 +8,8 @@ afterEach(() => {
   dispose = undefined;
 });
 
-async function setup(first: Screen) {
-  const harness = await createTestRenderer({ width: 60, height: 24 });
+async function setup(first: Screen, width = 60) {
+  const harness = await createTestRenderer({ width, height: 24 });
   dispose = () => harness.renderer.destroy();
   const done = createWizard(harness.renderer, first);
   const frame = async () => {
@@ -144,5 +144,134 @@ describe("a switch that the screen follows", () => {
     expect(after).not.toContain("the file gets one more rule");
     await click("allow git push");
     expect(await frame()).toContain("the file gets one more rule");
+  });
+});
+
+describe("a hint beside what fixes a row", () => {
+  test("a fixed row shows why it is fixed and its hint", async () => {
+    const { frame } = await setup({
+      title: "Tools",
+      values: { dwa: ON },
+      rows: [{ kind: "check", key: "dwa", label: "dwa", fixed: "always on", hint: "4x · 2 h ago" }],
+    });
+    expect(await frame()).toContain("[x] dwa   always on · 4x · 2 h ago");
+  });
+});
+
+describe("lists side by side", () => {
+  /** Roles in two lists over a button, each item saying where it led. */
+  const lists = (went: string[]): Screen => {
+    const item = (label: string, note?: string, bad = false) => ({
+      label,
+      note,
+      tone: bad ? ("bad" as const) : undefined,
+      run: () => {
+        went.push(label);
+        return { replace: { ...lists(went), values: {} } };
+      },
+    });
+    return {
+      title: "Role settings",
+      rows: [
+        {
+          kind: "columns",
+          columns: [
+            {
+              heading: "PROJECT",
+              items: [item("reviewer", "Reviews a change"), item("builder"), item("tester")],
+            },
+            {
+              heading: "PERSONAL",
+              empty: "none",
+              items: [item("researcher", "Reads and reports"), item("broken", "bad TOML", true)],
+            },
+          ],
+        },
+        { kind: "button", label: "New role", run: () => ({ close: true }) },
+      ],
+    };
+  };
+  const line = (frame: string, text: string) =>
+    frame.split("\n").find((row) => row.includes(text)) ?? "";
+
+  test("both lists on one line each, the first item with the keyboard and its note under them", async () => {
+    const { frame } = await setup(lists([]));
+    const shown = await frame();
+    expect(line(shown, "PROJECT")).toContain("PERSONAL");
+    expect(line(shown, "reviewer")).toContain("researcher");
+    expect(line(shown, "builder")).toContain("broken");
+    expect(line(shown, "reviewer")).toContain("▌");
+    expect(shown).toContain("Reviews a change");
+    expect(shown).toContain("←→ changes column");
+  });
+
+  test("arrows move in a list and between the lists, enter runs the item", async () => {
+    const went: string[] = [];
+    const { harness, frame } = await setup(lists(went));
+    harness.mockInput.pressArrow("down");
+    harness.mockInput.pressArrow("down");
+    harness.mockInput.pressArrow("right");
+    // The other list is shorter: its last item.
+    expect(line(await frame(), "broken")).toContain("▌");
+    expect(await frame()).toContain("bad TOML");
+    harness.mockInput.pressArrow("up");
+    expect(await frame()).toContain("Reads and reports");
+    harness.mockInput.pressEnter();
+    await Bun.sleep(5);
+    expect(went).toEqual(["researcher"]);
+    harness.mockInput.pressArrow("left");
+    harness.mockInput.pressArrow("right");
+    harness.mockInput.pressArrow("right");
+    harness.mockInput.pressEnter();
+    await Bun.sleep(5);
+    expect(went).toEqual(["researcher", "researcher"]);
+  });
+
+  test("past a list's end the keyboard leaves the lists, and comes back to the list it left", async () => {
+    const { harness, frame } = await setup(lists([]));
+    harness.mockInput.pressArrow("right");
+    harness.mockInput.pressArrow("down");
+    harness.mockInput.pressArrow("down");
+    let shown = await frame();
+    expect(line(shown, "New role")).toContain("▌");
+    // Nothing of the lists has the keyboard, so no note is shown.
+    expect(shown).not.toContain("bad TOML");
+    harness.mockInput.pressArrow("up");
+    shown = await frame();
+    expect(line(shown, "broken")).toContain("▌");
+    expect(shown).toContain("bad TOML");
+  });
+
+  test("a click on an item runs it", async () => {
+    const went: string[] = [];
+    const { click } = await setup(lists(went));
+    await click("tester");
+    await click("researcher");
+    expect(went).toEqual(["tester", "researcher"]);
+  });
+
+  test("too narrow for two, the lists stand under each other and ↑↓ go through both", async () => {
+    const went: string[] = [];
+    const { harness, frame } = await setup(lists(went), 40);
+    const shown = await frame();
+    expect(line(shown, "PROJECT")).not.toContain("PERSONAL");
+    expect(line(shown, "reviewer")).not.toContain("researcher");
+    expect(shown).not.toContain("changes column");
+    for (let i = 0; i < 3; i++) harness.mockInput.pressArrow("down");
+    expect(line(await frame(), "researcher")).toContain("▌");
+    harness.mockInput.pressArrow("right");
+    harness.mockInput.pressEnter();
+    await Bun.sleep(5);
+    expect(went).toEqual(["researcher"]);
+  });
+
+  test("a list without items says so and never has the keyboard", async () => {
+    const screen = lists([]);
+    const [row] = screen.rows;
+    if (row?.kind === "columns" && row.columns[1]) row.columns[1].items = [];
+    const { harness, frame } = await setup(screen);
+    expect(line(await frame(), "reviewer")).toContain("none");
+    harness.mockInput.pressArrow("right");
+    expect(line(await frame(), "reviewer")).toContain("▌");
   });
 });

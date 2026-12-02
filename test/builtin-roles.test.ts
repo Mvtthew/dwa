@@ -145,7 +145,9 @@ describe("the role settings", () => {
     ]);
     const screen = rolesScreen({ call: async () => ({}) } as never, store);
     const hints = screen.rows.flatMap((row) => (row.kind === "button" ? [row.hint] : []));
-    expect(hints).toContain("built in · Reads the code");
+    // They stand under their own heading, so the hint is the description alone.
+    expect(screen.rows).toContainEqual({ kind: "heading", text: "BUILT IN" });
+    expect(hints).toContain("Reads the code");
 
     store.adopt("explore", "project");
     expect(store.list().map((role) => role.name)).toEqual(["explore"]);

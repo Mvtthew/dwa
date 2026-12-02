@@ -8,9 +8,29 @@ import { formatTime } from "../shared/history.ts";
 import type { WorkspaceState } from "../shared/protocol.ts";
 import type { RoleChanges, RoleFields, RoleRef } from "../shared/role-edit.ts";
 import { formatRef, type ItemRef, type Scope } from "../shared/scope.ts";
+import {
+  addFigures,
+  type Figures,
+  figures,
+  hasRecord,
+  neverUsed,
+  type RoleUsage,
+  serverFigures,
+  sinceLine,
+  usageHint,
+} from "../shared/tool-usage.ts";
 import { BUILTIN_TOOLS } from "../shared/tools.ts";
-import { moveLabel, scopeHint, scopeRow, scopeTitle, scopeValue, WHERE } from "./scope-rows.ts";
-import { OFF, ON, type Outcome, type Row, type Screen, type Values } from "./wizard.ts";
+import { moveLabel, scopeRow, scopeTitle, scopeValue, WHERE } from "./scope-rows.ts";
+import { asked } from "./tool-screens.ts";
+import {
+  type ColumnItem,
+  OFF,
+  ON,
+  type Outcome,
+  type Row,
+  type Screen,
+  type Values,
+} from "./wizard.ts";
 import type { WizardApi } from "./wizards.ts";
 
 export interface RoleListEntry {
@@ -116,7 +136,24 @@ function offered(known: string[], own: string[] | undefined, extra: string[] = [
 interface Local {
   /** Rules typed in on this screen, by list. */
   rules: { allow: string[]; deny: string[] };
+  /** Lists whose switched-off rows are shown. */
+  opened?: string[];
 }
+
+type CheckRow = Extract<Row, { kind: "check" }>;
+
+/** How far the rows under a "Disabled" header stand in. */
+const INDENT = "   ";
+
+/** The lists whose rows have figures: what a session calls is a tool, a skill or a server's tool. */
+const COUNTED: Record<string, (usage: RoleUsage, name: string) => Figures> = {
+  tools: (usage, name) => figures(usage, "tool", name),
+  // A skill dwa carries is called with its prefix.
+  skills: (usage, name) =>
+    addFigures([figures(usage, "skill", name), figures(usage, "skill", `${APP_NAME}:${name}`)]),
+  mcp: serverFigures,
+  off_mcp: serverFigures,
+};
 
 /** The form's values turned back into the role's fields. */
 function fieldsFrom(
@@ -311,7 +348,13 @@ export function roleScreen(
    * Shows only what a session may use, for something that is not a role file but has the same
    * settings (a workflow step). The store then only has to load and save.
    */
-  embed?: { title: string; word: string; done: (changed: boolean) => Outcome },
+  embed?: {
+    title: string;
+    word: string;
+    done: (changed: boolean) => Outcome;
+    /** The role the step's session runs as, whose figures its rows show. */
+    role?: string;
+  },
 ): Screen {
   const word = embed?.word ?? "role";
   const wanted = typeof ref === "string" ? { name: ref, source: undefined } : ref;
@@ -369,6 +412,72 @@ export function roleScreen(
     }
   }
   for (const [list] of ID_LISTS) values[list] = (role[list] ?? []).join(", ");
+
+  // What the sessions of the role did with each thing, and where the switched-off rows go.
+  // Both follow the file as it is saved, not the switches: a row stays where it is while the
+  // screen is open, whatever is done to it.
+  const usage = embed
+    ? embed.role
+      ? api.usage?.({ name: embed.role })
+      : undefined
+    : hidden
+      ? undefined
+      : api.usage?.({ name, source: key.source });
+  const now = api.now?.() ?? Date.now();
+  const marks = hasRecord(usage);
+  const saved = { ...values };
+  const opened = local.opened ?? [];
+  /**
+   * A list's switches: those on in the file, then the rest under a header that opens and
+   * closes. `own` says the file has a list of its own; without one nothing is on or off yet,
+   * so every row is shown and none is marked.
+   */
+  const switches = (list: string, items: string[], own: boolean): Row[] => {
+    const figuresOf = COUNTED[list];
+    const fig = (item: string) => (usage && figuresOf ? figuresOf(usage, item) : undefined);
+    const check = (item: string, indent: string, on: boolean): Row => {
+      const counted = fig(item);
+      // Under "Disabled", a row nobody asked for says nothing: "never" is for what is on.
+      const silent =
+        own && !on && list !== "off_mcp" && counted?.runs === 0 && counted.refused === 0;
+      const extra: Pick<CheckRow, "hint" | "hintTone"> =
+        counted && !silent
+          ? {
+              hint: usageHint(counted, now),
+              // Of the servers to leave out, a ticked one is off: "never" is no finding there.
+              hintTone:
+                marks && own && on && list !== "off_mcp" && counted.runs === 0
+                  ? "attention"
+                  : undefined,
+            }
+          : {};
+      return { kind: "check", key: itemKey(list, item), label: `${indent}${item}`, ...extra };
+    };
+    const isOn = (item: string) => saved[itemKey(list, item)] === ON;
+    if (!own || list === "off_mcp") return items.map((item) => check(item, "", own && isOn(item)));
+    const on = items.filter(isOn);
+    const off = items.filter((item) => !isOn(item));
+    const out = on.map((item) => check(item, "", true));
+    if (off.length === 0) return out;
+    const open = opened.includes(list);
+    out.push({
+      kind: "button",
+      label: `Disabled (${off.length}) ${open ? "⌄" : "›"}`,
+      hint: asked(addFigures(off.flatMap((item) => fig(item) ?? [])), usage ? now : null),
+      run: () => {
+        local.opened = open ? opened.filter((other) => other !== list) : [...opened, list];
+        return { replace: { ...roleScreen(api, store, ref, local, embed), values: {} } };
+      },
+    });
+    if (open) out.push(...off.map((item) => check(item, INDENT, false)));
+    return out;
+  };
+  const ownTools = values.toolsMode !== INHERIT;
+  const toolsOn = tools.filter((tool) => saved[itemKey("tools", tool)] === ON);
+  const toolsSummary =
+    marks && ownTools
+      ? `${toolsOn.length} on, ${neverUsed(usage, "tool", toolsOn).length} never used`
+      : "";
 
   const rows: Row[] = [];
   const describe = embed ? undefined : api.describeRole?.(name);
@@ -440,7 +549,8 @@ export function roleScreen(
       ],
     },
     gap,
-    { kind: "heading", text: "BUILT-IN TOOLS" },
+    { kind: "heading", text: ["BUILT-IN TOOLS", toolsSummary].filter(Boolean).join("  ") },
+    ...(sinceLine(usage) ? [{ kind: "note", text: sinceLine(usage) ?? "" } as Row] : []),
     {
       kind: "choice",
       key: "toolsMode",
@@ -451,7 +561,7 @@ export function roleScreen(
         { value: "only", label: "only the ticked" },
       ],
     },
-    ...tools.map((tool): Row => ({ kind: "check", key: itemKey("tools", tool), label: tool })),
+    ...switches("tools", tools, ownTools),
     {
       kind: "input",
       key: "moreTools",
@@ -472,7 +582,7 @@ export function roleScreen(
         { value: OWN, label: items.length > 0 ? "the ticked ones" : "none" },
       ],
     });
-    for (const item of items) rows.push({ kind: "check", key: itemKey(list, item), label: item });
+    rows.push(...switches(list, items, values[modeKey(list)] === OWN));
   }
 
   for (const [list, heading] of RULE_LISTS) {
@@ -836,20 +946,36 @@ export function rolesScreen(api: WizardApi, store: RoleStore): Screen {
   if (roles.length === 0 && builtins.length === 0) {
     rows.push({ kind: "note", text: "No roles yet. `dwa init --roles` adds a set to start from." });
   }
-  for (const role of roles) {
+  // The project's roles and the user's own side by side: which a role is says who else has it.
+  const cells = (source: Scope): ColumnItem[] =>
+    roles
+      .filter((role) => role.source === source)
+      .map((role) => ({
+        label: role.name,
+        note:
+          role.error ??
+          ([role.hidden ? "hidden by the project's role" : "", role.description]
+            .filter(Boolean)
+            .join(" · ") ||
+            "no description"),
+        tone: role.error ? "bad" : undefined,
+        run: () => ({ to: roleScreen(api, store, { name: role.name, source: role.source }) }),
+      }));
+  if (roles.length > 0) {
     rows.push({
-      kind: "button",
-      label: role.name,
-      hint: role.error ?? [scopeHint(role, "role"), role.description].filter(Boolean).join(" · "),
-      tone: role.error ? "bad" : undefined,
-      run: () => ({ to: roleScreen(api, store, { name: role.name, source: role.source }) }),
+      kind: "columns",
+      columns: [
+        { heading: "PROJECT", empty: "none", items: cells("project") },
+        { heading: "PERSONAL", empty: "none", items: cells("user") },
+      ],
     });
   }
+  if (builtins.length > 0) rows.push({ kind: "heading", text: "BUILT IN" });
   for (const role of builtins) {
     rows.push({
       kind: "button",
       label: role.name,
-      hint: ["built in", role.description].filter(Boolean).join(" · "),
+      hint: role.description ?? "",
       run: () => ({ to: builtinRoleScreen(api, store, role) }),
     });
   }

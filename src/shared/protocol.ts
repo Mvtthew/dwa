@@ -4,6 +4,7 @@ import type { Capabilities } from "./capabilities.ts";
 import type { NotificationSettings, NotifyChannel, NotifyKind } from "./notify.ts";
 import type { FileTarget } from "./role-edit.ts";
 import type { SessionSummary } from "./roles.ts";
+import type { RoleUsage } from "./tool-usage.ts";
 import type { ToolChange, ToolView } from "./tools.ts";
 
 export type AgentKind = "main" | "agent";
@@ -120,6 +121,8 @@ export interface ToolsInfo {
   files: { label: string; file: FileTarget }[];
   /** The role files or the config changed since this session was started. */
   outOfDate: boolean;
+  /** What the sessions of this session's role have used; absent for a session without a role. */
+  usage?: RoleUsage;
 }
 
 /** `now` interrupts a working session; `turn-end` waits until it has finished its turn. */

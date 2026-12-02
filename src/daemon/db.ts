@@ -9,6 +9,9 @@ import type {
   WorkflowRunState,
   WorkflowStepState,
 } from "../shared/protocol.ts";
+import type { RoleSource } from "../shared/roles.ts";
+import type { RoleUsage, UsageKey, UsageRole } from "../shared/tool-usage.ts";
+import { addUsage, roleUsage, type UsageWhat } from "./usage-db.ts";
 
 export interface AgentRow {
   id: string;
@@ -378,6 +381,22 @@ const MIGRATIONS = [
   "ALTER TABLE agents ADD COLUMN context_peak INTEGER;",
   // An ended agent the user took out of the history by itself. The row stays.
   "ALTER TABLE agents ADD COLUMN history_hidden INTEGER NOT NULL DEFAULT 0;",
+  // Where a session's role came from when it started (project, user, builtin), and what the
+  // sessions of each role have used: runs and refusals per tool or skill. The table is the
+  // one of `USAGE_TABLE` in usage-db.ts, written out here because a migration never changes.
+  `ALTER TABLE agents ADD COLUMN role_source TEXT;
+   CREATE TABLE tool_usage (
+     role TEXT NOT NULL,
+     source TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     name TEXT NOT NULL,
+     runs INTEGER NOT NULL DEFAULT 0,
+     last_run INTEGER,
+     refused INTEGER NOT NULL DEFAULT 0,
+     last_refused INTEGER,
+     first_at INTEGER NOT NULL,
+     PRIMARY KEY (role, source, kind, name)
+   );`,
 ];
 
 const HANDOVER_COLUMNS = `id, name, state, detail, spawned_by AS spawnedBy, keep,
@@ -523,6 +542,28 @@ export class Store {
       blocked: string | null;
     } | null;
     return row?.blocked ?? null;
+  }
+
+  /** Where the session's role was found when it started; null with no role or none found. */
+  setRoleSource(id: string, source: RoleSource | null): void {
+    this.db.query("UPDATE agents SET role_source = ? WHERE id = ?").run(source, id);
+  }
+
+  getRoleSource(id: string): RoleSource | null {
+    const row = this.db.query("SELECT role_source AS source FROM agents WHERE id = ?").get(id) as {
+      source: RoleSource | null;
+    } | null;
+    return row?.source ?? null;
+  }
+
+  /** Counts a call that ran or was refused for the role its session has. */
+  addUsage(role: UsageRole, key: UsageKey, what: UsageWhat, at: number): void {
+    addUsage(this.db, role, key, what, at);
+  }
+
+  /** What the sessions of a role have used in this project. */
+  roleUsage(role: UsageRole): RoleUsage {
+    return roleUsage(this.db, role);
   }
 
   /** Whether the session has a conversation yet: it does from its first prompt on. */

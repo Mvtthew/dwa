@@ -603,14 +603,9 @@ export function untilReset(resetsAt: number | null, nowMs: number): string | nul
   return `in ${minutes}m`;
 }
 
-/** "just now", "5 min ago", "2 h ago", "3 d ago". */
-export function ago(thenMs: number, nowMs: number): string {
-  const minutes = Math.floor((nowMs - thenMs) / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ago`;
-  return `${Math.floor(minutes / 1440)} d ago`;
-}
+import { ago } from "../shared/tool-usage.ts";
+
+export { ago };
 
 /** "C-q" becomes "Ctrl+Q", "M-a" becomes "Alt+A"; anything else is shown as written. */
 export function formatKey(tmuxKey: string): string {

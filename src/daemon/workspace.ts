@@ -116,6 +116,7 @@ import {
   type ResolvedSkill,
   type RoleContext,
   type RoleFiles,
+  type RoleSource,
   resolveLayers,
   resolveSession,
   roleLeads,
@@ -131,6 +132,7 @@ import type { ShortcutCategory } from "../shared/shortcuts.ts";
 import { sideWants, wantsKey } from "../shared/side.ts";
 import { SKILL_FILE, skillHeader } from "../shared/skill-file.ts";
 import { skillGuideEntries, skillGuidePrompt, skillTask } from "../shared/skill-guide.ts";
+import { type RoleUsage, type UsageKey, type UsageRole, usageKey } from "../shared/tool-usage.ts";
 import {
   applyToolChanges,
   BLOCKED_FILE,
@@ -195,6 +197,7 @@ import { WorkspaceError } from "./errors.ts";
 import { Feed } from "./feed.ts";
 import { Messaging, USER, WORKSPACE } from "./messaging.ts";
 import { feedEvent } from "./notify.ts";
+import type { UsageDb, UsageWhat } from "./usage-db.ts";
 import { MAX_REMINDERS, workflowRuns } from "./workflows.ts";
 
 export { WorkspaceError };
@@ -321,6 +324,14 @@ export interface SessionSetup {
   blocked: string[];
 }
 
+/** A call that was announced and has no result yet. */
+interface OpenCall {
+  tool: string;
+  detail: string | null;
+  /** What it is counted under, kept because the end of a turn no longer has its input. */
+  key: UsageKey;
+}
+
 /** A tool call's input in a few words, for the record of a refusal. */
 function callDetail(input: unknown): string | null {
   if (typeof input !== "object" || input === null) return null;
@@ -365,6 +376,8 @@ export interface WorkspaceDeps {
   wrapperConfigDir?: (command: string, env: Record<string, string | undefined>) => string | null;
   /** How role files, skills and commands are looked up; replaced in tests. */
   roleFiles?: RoleFiles;
+  /** The personal store of what personal roles have used; without it only the project's counts. */
+  personalUsage?: UsageDb;
   /** Asks an MCP server for its tool names; replaced in tests. */
   listTools?: (server: unknown) => Promise<string[]>;
   /** Shortcut prefix in tmux notation, shown in the status pane. */
@@ -468,7 +481,7 @@ export class Workspace {
   /** What to tell a session once it is back after a restart or a change, by agent id. */
   private readonly notes = new Map<string, string>();
   /** Tool calls of the turn under way that have no result yet, by session and by call id. */
-  private readonly calls = new Map<string, Map<string, { tool: string; detail: string | null }>>();
+  private readonly calls = new Map<string, Map<string, OpenCall>>();
   /** Names of the tools a session has called, kept beside the stored events (`usedBy`). */
   private readonly used = new Map<string, Set<string>>();
   /** What a leading main session has done itself in its current turn, by session id. */
@@ -2051,33 +2064,38 @@ export class Workspace {
    * user interrupted looks the same. What the hook refused itself is recorded as that.
    */
   private noteCall(
-    agentId: string,
+    row: AgentRow,
     request: HookRequest,
     input: Record<string, unknown>,
     now: number,
   ): void {
     const { store } = this.deps;
+    const agentId = row.id;
     const tool = typeof input.tool_name === "string" ? input.tool_name : null;
     const id = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
-    const open =
-      this.calls.get(agentId) ?? new Map<string, { tool: string; detail: string | null }>();
+    const open = this.calls.get(agentId) ?? new Map<string, OpenCall>();
     this.calls.set(agentId, open);
     const detail = callDetail(input.tool_input);
-    if (request.event === "PreToolUse" && tool) {
+    const key = tool ? usageKey(tool, input.tool_input) : null;
+    if (request.event === "PreToolUse" && tool && key) {
       const blocks = parseJson<string[]>(store.getBlocked(agentId)) ?? [];
       const blocked = isBlocked(tool, blocks);
       if (blocked || request.refused) {
         const source = blocked ? "blocked" : tool === "Skill" ? "skill" : "unreadable";
         store.addRefusal({ agentId, at: now, source, tool, detail });
+        this.count(row, key, "refused", now);
       } else {
         this.usedBy(agentId).add(tool);
-        if (id) open.set(id, { tool, detail });
+        if (id) open.set(id, { tool, detail, key });
       }
     } else if (request.event === "PostToolUse" || request.event === "PostToolUseFailure") {
       if (id) open.delete(id);
-    } else if (request.event === "PermissionDenied" && tool) {
+      // Only here is a call one that ran: it has a result, whatever the result says.
+      if (key) this.count(row, key, "run", now);
+    } else if (request.event === "PermissionDenied" && tool && key) {
       if (id) open.delete(id);
       store.addRefusal({ agentId, at: now, source: "permission", tool, detail });
+      this.count(row, key, "refused", now);
     } else if (request.event === "Stop" || request.event === "UserPromptSubmit") {
       for (const call of open.values()) {
         store.addRefusal({
@@ -2087,11 +2105,56 @@ export class Workspace {
           tool: call.tool,
           detail: call.detail,
         });
+        this.count(row, call.key, "refused", now);
       }
       open.clear();
     } else if (request.event === "SessionStart") {
       // A restart ends the calls that were under way; nothing refused them.
       open.clear();
+    }
+  }
+
+  /**
+   * The role a session's calls are counted for: its role by name and by where the role was
+   * found when the session started. Null for a session without a role, which is not counted.
+   */
+  private usageRole(row: AgentRow): UsageRole | null {
+    if (!row.role) return null;
+    const source = this.deps.store.getRoleSource(row.id);
+    return source ? { name: row.role, source } : null;
+  }
+
+  /**
+   * Counts a call for the role of its session: in the project's store, and for a personal
+   * role in the personal one as well. The count is beside the point of a hook, so a failure
+   * here never reaches it.
+   */
+  private count(row: AgentRow, key: UsageKey, what: UsageWhat, now: number): void {
+    try {
+      const role = this.usageRole(row);
+      if (!role) return;
+      this.deps.store.addUsage(role, key, what, now);
+      if (role.source === "user") this.deps.personalUsage?.add(role, key, what, now);
+    } catch {
+      // Nothing of the session depends on the figures.
+    }
+  }
+
+  /** What the sessions of a role have used: a personal role's figures are those of every project. */
+  roleUsage(role: UsageRole): RoleUsage {
+    if (role.source === "user" && this.deps.personalUsage) {
+      return this.deps.personalUsage.read(role);
+    }
+    return this.deps.store.roleUsage(role);
+  }
+
+  /** Where a role is found now; null when there is none or its file cannot be read. */
+  private roleSource(role: string | null | undefined): RoleSource | null {
+    if (!role) return null;
+    try {
+      return findRole(role, this.roleContext())?.source ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -2104,7 +2167,7 @@ export class Workspace {
     ) as Record<string, unknown>;
     const change = reduceHook(request.event, input);
     const now = this.now();
-    this.noteCall(row.id, request, input, now);
+    this.noteCall(row, request, input, now);
     store.addEvent({
       agentId: row.id,
       at: now,
@@ -2579,6 +2642,8 @@ export class Workspace {
     };
     this.deps.store.insertAgent(row);
     this.deps.store.setLaunch(row.id, JSON.stringify(session));
+    // The daemon's own finding, like `spawner`: what the session's calls are counted under.
+    this.deps.store.setRoleSource(row.id, this.roleSource(row.role));
     this.deps.store.setRequest(row.id, JSON.stringify(request));
     // Its first prompt, the task included, is typed in later; the hook then says so.
     this.deps.store.setHadTurn(row.id, false);
@@ -2813,11 +2878,15 @@ export class Workspace {
       skill.on = true;
       skill.fixed = "needed for its skills";
     }
+    // The figures are the role's, not this session's: the question is what the role needs.
+    const source = agent.role ? this.deps.store.getRoleSource(agent.id) : null;
+    const usage = agent.role && source ? this.roleUsage({ name: agent.role, source }) : undefined;
     return {
       agent: this.ref(agent),
       view,
       files,
       outOfDate: this.differs(agent, config).kind !== "unchanged",
+      ...(usage ? { usage } : {}),
     };
   }
 
@@ -3268,6 +3337,7 @@ export class Workspace {
     store.setPendingRestart(agentId, false);
     if (!resume) store.setSessionId(agentId, sessionId);
     store.setLaunch(agentId, JSON.stringify(session));
+    store.setRoleSource(agentId, this.roleSource(row.role));
     this.setBlocks(agentId, []);
     store.setActivity(agentId, "starting", null, this.now());
     store.addEvent({ agentId, at: this.now(), event: "Restart", summary: null });

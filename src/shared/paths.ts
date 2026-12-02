@@ -114,6 +114,11 @@ export function userHistoryDir(env: Env = process.env): string {
   return join(userDir(env), "history");
 }
 
+/** What dwa keeps for every project of the user and nobody edits: `<personal folder>/run`. */
+export function userRunDir(env: Env = process.env): string {
+  return join(userDir(env), "run");
+}
+
 /** Runtime state that is never committed (database, logs, generated settings): `<project>/.dwa/run`. */
 export function runDir(projectRoot: string): string {
   return join(projectDir(projectRoot), "run");

@@ -65,6 +65,7 @@ import {
   warningOf,
   widens,
 } from "../shared/selfheal.ts";
+import { enabledTools, usageReport } from "../shared/tool-usage.ts";
 import type { CaseRow, ProposalRow, ReportRow, ReportState, Store } from "./db.ts";
 import { WorkspaceError } from "./errors.ts";
 import { USER, WORKSPACE } from "./messaging.ts";
@@ -505,6 +506,14 @@ export class Selfheal {
       lines.push(
         `- ${clock(refusal.at)} ${refusal.tool}${refusal.detail ? `: ${refusal.detail}` : ""} (${how})`,
       );
+    }
+    // What the role's sessions did over time, beside what this one session was refused: a tool
+    // nobody ran is one a fix can take away, and one refused often is one the role lacks.
+    const source = setup.row.role ? this.deps.store.getRoleSource(setup.row.id) : null;
+    if (setup.row.role && source) {
+      const usage = this.deps.workspace.roleUsage({ name: setup.row.role, source });
+      lines.push("", `### What the sessions of role ${setup.row.role} have used`, "");
+      lines.push(...usageReport(usage, enabledTools(setup.layers.caps), this.now()));
     }
     return lines;
   }

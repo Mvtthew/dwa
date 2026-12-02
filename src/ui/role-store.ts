@@ -1,6 +1,7 @@
 // The role settings' access to the files: the real one, for the popup.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { moveUsage } from "../daemon/usage-db.ts";
 import type { Config } from "../shared/config.ts";
 import { diffLines, readHistory, switchTo, versionText } from "../shared/history.ts";
 import { projectSkillsDir, skillsDir, userSkillsDir } from "../shared/paths.ts";
@@ -95,11 +96,21 @@ export function diskRoleStore(
     duplicate: (from, to, where) => {
       duplicateRole(from, to, ctx, where ? { personal: where === "user" } : {});
     },
+    // The figures of what the role's sessions used go with it.
     rename: (from, to) => {
-      renameRole(from, to, ctx);
+      // The file keeps its place, so the place of the new one is that of the old.
+      const old = typeof from === "string" ? from : from.name;
+      const { name, source } = renameRole(from, to, ctx);
+      moveUsage(projectRoot, env, { name: old, source }, { name, source });
     },
     move: (role, to) => {
-      moveRole(role, to, ctx);
+      const { name } = moveRole(role, to, ctx);
+      moveUsage(
+        projectRoot,
+        env,
+        { name, source: to === "user" ? "project" : "user" },
+        { name, source: to },
+      );
     },
     remove: (role) => deleteRole(role, ctx),
     users: (role) => roleUsers(role, ctx),

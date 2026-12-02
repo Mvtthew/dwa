@@ -5,10 +5,11 @@ import pkg from "../../package.json" with { type: "json" };
 import { call } from "../cli/client.ts";
 import { openEditor } from "../cli/editor.ts";
 import { projectRoles } from "../cli/palette.ts";
+import { readRoleUsage } from "../daemon/usage-db.ts";
 import { loadConfig } from "../shared/config.ts";
 import { runDir } from "../shared/paths.ts";
 import type { FeedList, WizardKind, WorkspaceState } from "../shared/protocol.ts";
-import { capabilityLines, resolveSession, summarizeSession } from "../shared/roles.ts";
+import { capabilityLines, findRole, resolveSession, summarizeSession } from "../shared/roles.ts";
 import { parseRef } from "../shared/scope.ts";
 import { createAgentsView } from "./agents.ts";
 import { createDesigner } from "./designer.ts";
@@ -239,6 +240,17 @@ export async function runWizard(
       return text;
     },
     profiles: Object.keys(config?.profiles ?? {}),
+    // From the stores' files: the role settings are there without a daemon too.
+    usage: (role) => {
+      try {
+        const source = role.source ?? findRole(role.name, { projectRoot })?.source;
+        return source
+          ? readRoleUsage(projectRoot, process.env, { name: role.name, source })
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    },
   };
   // The designer suspends the screen for the user's editor, so it needs the renderer, which
   // exists only once the first screen could be built.

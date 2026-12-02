@@ -4,8 +4,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
+import { moveUsage, readRoleUsage } from "../daemon/usage-db.ts";
 import { claudeProvider } from "../providers/claude/launch.ts";
-import { BUILTIN_SKILLS, ConfigError } from "../shared/capabilities.ts";
+import { BUILTIN_SKILLS, type Capabilities, ConfigError } from "../shared/capabilities.ts";
 import { type Config, loadConfig, resolveProfile } from "../shared/config.ts";
 import { APP_NAME } from "../shared/constants.ts";
 import { switchTo, versionText } from "../shared/history.ts";
@@ -37,12 +38,15 @@ import {
   type ResolvedSession,
   type RoleContext,
   type RoleEntry,
+  type RoleSource,
+  resolveLayers,
   resolveSession,
   scopeNotes,
   sourceLabel,
   summarizeSession,
 } from "../shared/roles.ts";
 import { parseRef, type Scope } from "../shared/scope.ts";
+import { enabledTools, usageHint, usageReport } from "../shared/tool-usage.ts";
 import { listWorkflows, loadWorkflow } from "../shared/workflow.ts";
 import { call } from "./client.ts";
 import { openEditor } from "./editor.ts";
@@ -60,6 +64,7 @@ const ROLE_USAGE = `Usage:
   ${APP_NAME} role delete <role>            Refused while something uses the role
   ${APP_NAME} role edit-prompt <role>       The role's prompt in $EDITOR
   ${APP_NAME} role edit-when-to-use <role>  What to hand to the role, in $EDITOR
+  ${APP_NAME} role usage <role> [--json]    What its sessions have used, how often and when last
   ${APP_NAME} role history <role> [--json]  Versions of the role file
   ${APP_NAME} role diff <role> [vA] [vB]    What changed (the current version against the one before)
   ${APP_NAME} role switch <role> <vN>       Give the file the content of that version
@@ -161,6 +166,8 @@ async function roleFileCommand(
     }
     const warnings = scopeWarnings("move", role, ctx);
     console.log(`Moved to ${moveRole(role, to, ctx).path}`);
+    // What the role's sessions used is told under its place: the figures go with it.
+    moveUsage(ctx.projectRoot, ctx.env, role, { name, source: to });
     printWarnings(warnings);
     return 0;
   }
@@ -178,6 +185,7 @@ async function roleFileCommand(
   if (action === "rename" && second) {
     const warnings = scopeWarnings("rename", role, ctx);
     console.log(`Renamed to ${renameRole(role, second, ctx).path}`);
+    moveUsage(ctx.projectRoot, ctx.env, role, { name: second, source: role.source });
     printWarnings(warnings);
     return 0;
   }
@@ -301,6 +309,51 @@ function showSession(title: string, config: Config, session: ResolvedSession): v
   console.log(`\n  ${launchPreview(config, session).join(" ")}`);
 }
 
+/**
+ * `role usage`: the figures of one role, read from the stores' files, so it answers with or
+ * without a daemon. A name alone means the role a session of that name would run as.
+ */
+async function usageCommand(
+  word: string,
+  values: { json?: boolean; personal?: boolean; project?: boolean },
+  ctx: RoleContext,
+): Promise<number> {
+  const named = parseRef(word);
+  let source: RoleSource | undefined = values.personal
+    ? "user"
+    : values.project
+      ? "project"
+      : named.source;
+  let caps: Capabilities | null = null;
+  try {
+    source ??= findRole(named.name, ctx)?.source;
+    const config = await loadConfig(ctx.projectRoot, ctx.env);
+    caps = resolveLayers({ config, role: named.name }, ctx).caps;
+  } catch {
+    // A role whose file cannot be read still has figures; only what is switched on is unknown.
+  }
+  if (!source) {
+    console.error(`Unknown role "${named.name}".`);
+    return 1;
+  }
+  const usage = readRoleUsage(ctx.projectRoot, ctx.env, { name: named.name, source });
+  if (values.json) {
+    console.log(JSON.stringify(usage, null, 2));
+    return 0;
+  }
+  const now = Date.now();
+  console.log(`Role ${named.name} (${sourceLabel(source)})`);
+  for (const line of usageReport(usage, caps ? enabledTools(caps) : null, now)) console.log(line);
+  if (usage.rows.length === 0) return 0;
+  console.log("");
+  const width = Math.max(...usage.rows.map((row) => row.name.length)) + 8;
+  for (const row of [...usage.rows].sort((a, b) => b.runs - a.runs || b.refused - a.refused)) {
+    const label = row.kind === "skill" ? `skill ${row.name}` : row.name;
+    console.log(`  ${label.padEnd(width)}${usageHint(row, now)}`);
+  }
+  return 0;
+}
+
 export async function roleCommand(projectRoot: string, args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
@@ -325,6 +378,8 @@ export async function roleCommand(projectRoot: string, args: string[]): Promise<
     console.error((error as Error).message);
     return 1;
   }
+
+  if (action === "usage" && name) return usageCommand(name, values, ctx);
 
   if (action === "list") {
     // Every file, and the built-in roles no file stands in for: sessions use those as they are.

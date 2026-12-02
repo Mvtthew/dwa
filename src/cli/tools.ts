@@ -7,6 +7,13 @@ import type {
   ToolsSaveResult,
 } from "../shared/protocol.ts";
 import { parseRef } from "../shared/scope.ts";
+import {
+  type Figures,
+  figures,
+  serverFigures,
+  sinceLine,
+  usageHint,
+} from "../shared/tool-usage.ts";
 import type { ToolChange } from "../shared/tools.ts";
 import { call } from "./client.ts";
 
@@ -31,19 +38,32 @@ function changeFor(name: string, on: boolean, info: ToolsInfo): ToolChange {
   return { kind: "tool", name, on };
 }
 
-function show(info: ToolsInfo): void {
-  const { agent, view } = info;
+/** What `agent tools` prints; `now` is what the figures' times are told against. */
+export function show(info: ToolsInfo, now: number = Date.now()): void {
+  const { agent, view, usage } = info;
   const mark = (on: boolean) => (on ? "[x]" : "[ ]");
+  // The figures are the role's: every line has them, in one column, when there are any.
+  const line = (indent: string, on: boolean, name: string, fig: Figures, note = "") => {
+    const head = `${indent}${mark(on)} ${name}${note ? `  (${note})` : ""}`;
+    // What is off and was never asked for has nothing to say.
+    const told = usage && (on || fig.runs > 0 || fig.refused > 0);
+    console.log(told ? `${head.padEnd(40)}  ${usageHint(fig, now)}` : head);
+  };
   console.log(`${agent.name} (${agent.role ? `role ${agent.role}` : "no role"})`);
   if (info.outOfDate) console.log("Its role changed since it was started.");
   const origin = view.mode === "only" ? view.origins.tools : view.origins.deny_tools;
   console.log(`\nBuilt-in tools${origin ? `  (from ${origin})` : ""}`);
-  for (const tool of view.tools) console.log(`  ${mark(tool.on)} ${tool.name}`);
+  const since = sinceLine(usage);
+  if (since) console.log(since);
+  for (const tool of view.tools) line("  ", tool.on, tool.name, figures(usage, "tool", tool.name));
   console.log("\nMCP servers");
   for (const server of view.servers) {
     const note = server.fixed ?? (server.from === "project" ? "from the project" : "");
-    console.log(`  ${mark(server.on)} ${server.name}${note ? `  (${note})` : ""}`);
-    for (const tool of server.tools ?? []) console.log(`      ${mark(tool.on)} ${tool.name}`);
+    line("  ", server.on, server.name, serverFigures(usage, server.name), note);
+    for (const tool of server.tools ?? []) {
+      const fig = figures(usage, "tool", `mcp__${server.name}__${tool.name}`);
+      line("      ", tool.on, tool.name, fig);
+    }
   }
   if (view.rules.length > 0) {
     console.log("\nRules");

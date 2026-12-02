@@ -405,7 +405,7 @@ A fix reaches role files and the config: `[defaults]`, `[main]`, and whole entri
 
 ### Changing what a running session can use
 
-**Agent tools** (`Ctrl+Q` then `t`, `t` on an agent in the agents pane, "Tools…" in the menu, or `dwa agent tools <name>`) shows one session's built-in tools, MCP servers with their single tools, and permission rules, each with a switch. After switching, there are three ways to save:
+**Agent tools** (`Ctrl+Q` then `t`, `t` on an agent in the agents pane, "Tools…" in the menu, or `dwa agent tools <name>`) shows one session's built-in tools, MCP servers with their single tools, and permission rules, each with a switch. What is switched off is kept under a "Disabled" line per group, which opens and closes. After switching, there are three ways to save:
 
 | Button                                      | Reaches                                                           | Lasts            |
 | ------------------------------------------- | ----------------------------------------------------------------- | ---------------- |
@@ -439,6 +439,17 @@ A new role can also be described to an agent: "New role…", then "Describe it t
 A role is either the project's (`.dwa/roles/`) or personal (`~/.config/dwa/roles/`, yours in every project), and every screen says which. New and Duplicate ask where the role goes, and a role can be moved from one place to the other with its history. A personal role that the project has one of the same name for is listed as hidden and can still be opened. "Save globally" in the Agent tools dialog names its targets the same way, and can write to your personal `[defaults]` as well as the project's.
 
 Saving changes only the lines of the settings that changed; comments and the rest of the file stay as they are.
+
+### What a role actually uses
+
+To see which tools a role can do without, dwa counts what the sessions of each role call. In the Agent tools dialog and in the role settings every tool, skill and MCP server shows how often it ran and when it last did (`412x · 3 h ago`), calls that were refused are shown apart (`refused 3x, 2 d ago`), and a tool that is switched on and never ran reads `never` in the warning colour. The heading sums it up (`9 on, 3 never used`).
+
+```sh
+bun run dwa role usage reviewer          # the same as text; --json for the figures
+bun run dwa agent tools reviewer         # a session's tools, with its role's figures
+```
+
+A call counts as used once it has a result. Counting starts with the version that has it, and the dialogs say since when. A project role's figures are this project's; a personal role's are summed over every project that uses it (`~/.config/dwa/run/usage.sqlite`). A session without a role is not counted. Renaming or moving a role through dwa takes its figures along.
 
 Every change to a role file or to `config.toml` is kept as a numbered version in `.dwa/history/` (personal roles: `~/.config/dwa/history/`): saves from the dialogs, and edits made by hand, which dwa notices the next time it reads the file. Switching to another version gives the file that content and moves a pointer; no version is ever removed, so you can go from v4 to v2 and back to v4. An edit made while on v2 becomes v5.
 

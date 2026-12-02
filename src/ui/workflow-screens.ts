@@ -525,6 +525,7 @@ function stepSettingsScreen(deps: DesignDeps, designer: DesignerHandle, step: St
     title: `Settings of step ${step.id}`,
     word: "step",
     done: () => ({ back: true }),
+    ...(typeof step.fields.role === "string" ? { role: step.fields.role } : {}),
   });
 }
 

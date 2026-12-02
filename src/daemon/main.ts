@@ -14,6 +14,7 @@ import { Notifier } from "./notify.ts";
 import { RoleAuthor } from "./role-author.ts";
 import { Selfheal } from "./selfheal.ts";
 import { startServer } from "./server.ts";
+import { personalUsagePath, UsageDb } from "./usage-db.ts";
 import { Workflows } from "./workflows.ts";
 import { Workspace } from "./workspace.ts";
 
@@ -107,8 +108,11 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
   });
 
   const store = new Store(join(run, "dwa.sqlite"));
+  // What personal roles have used, shared with the daemons of the user's other projects.
+  const personalUsage = new UsageDb(personalUsagePath(env), (message) => console.error(message));
   const workspace = new Workspace({
     store,
+    personalUsage,
     run: tmux,
     provider: claudeProvider,
     projectRoot,
@@ -144,6 +148,7 @@ export async function runDaemon(projectRoot: string, selfArgv: string[]): Promis
   const shutdown = () => {
     server.stop(true);
     store.close();
+    personalUsage.close();
     rmSync(socketPath, { force: true });
     rmSync(lockPath, { force: true });
     // After the socket is gone, so the command finds this workspace no longer there.

@@ -13,6 +13,7 @@ import type {
   WorkspaceState,
 } from "../shared/protocol.ts";
 import { EFFORT_LEVELS } from "../shared/roles.ts";
+import type { RoleUsage, UsageRole } from "../shared/tool-usage.ts";
 import type { WorkflowSummary } from "../shared/workflow.ts";
 import { fixesScreen, reportScreen } from "./fix-screens.ts";
 import { ago, spent } from "./model.ts";
@@ -35,6 +36,14 @@ export interface WizardApi {
   describeRole?: (role: string) => string;
   /** Profiles from the config. */
   profiles: string[];
+  /**
+   * What the sessions of a role have used, read from the stores' files, so that a screen made
+   * without the daemon has it too. Without a source the role is the one a session of that name
+   * would run as now; undefined when there is none. Absent where there is nothing to read from.
+   */
+  usage?: (role: { name: string; source?: UsageRole["source"] }) => RoleUsage | undefined;
+  /** The time the figures are told against; the clock when absent. */
+  now?: () => number;
 }
 
 const back: Row = { kind: "button", label: "Back", run: () => ({ back: true }) };

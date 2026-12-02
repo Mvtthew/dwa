@@ -12,6 +12,7 @@ import type {
   WorkspaceState,
 } from "../src/shared/protocol.ts";
 import type { RoleChanges, RoleFields, RoleRef } from "../src/shared/role-edit.ts";
+import type { RoleUsage } from "../src/shared/tool-usage.ts";
 import { toolView } from "../src/shared/tools.ts";
 import { type RoleStore, roleScreen, rolesScreen } from "../src/ui/role-screens.ts";
 import { notificationsScreen, settingsScreen } from "../src/ui/settings-screens.ts";
@@ -60,6 +61,21 @@ async function press(screen: Screen, label: string, values: Values = {}): Promis
   throw new Error(`"${label}" did not lead to a screen`);
 }
 
+/** The roles of the role list, which stand in two lists side by side. */
+const items = (screen: Screen) =>
+  screen.rows.flatMap((row) =>
+    row.kind === "columns" ? row.columns.flatMap((column) => column.items) : [],
+  );
+/** The same as list, name and note. */
+const listed = (screen: Screen) =>
+  screen.rows.flatMap((row) =>
+    row.kind === "columns"
+      ? row.columns.flatMap((column) =>
+          column.items.map((item) => [column.heading, item.label, item.note]),
+        )
+      : [],
+  );
+
 function info(overrides: Partial<ToolsInfo> = {}): ToolsInfo {
   return {
     agent: { id: "id-3", name: "rev", role: "reviewer", kind: "agent", activity: "idle" },
@@ -107,7 +123,13 @@ describe("the tools dialog", () => {
     expect(text(screen)).toContain("This session has only the ticked tools.");
     expect(text(screen)).toContain("RULES  from role explore");
     const checks = labels(screen, "check");
-    expect(checks.slice(0, 3)).toEqual(["Agent", "AskUserQuestion", "Bash"]);
+    // What the session has comes first; the rest waits under "Disabled".
+    expect(checks.slice(0, 3)).toEqual(["Bash", "Read", "dwa"]);
+    expect(checks).not.toContain("Agent");
+    expect(labels(await press(screen, "Disabled ("), "check").slice(2, 4)).toEqual([
+      "   Agent",
+      "   AskUserQuestion",
+    ]);
     expect(checks.slice(-4)).toEqual(["dwa", "notes", "github", "allow Bash(git log *)"]);
     expect(screen.values).toMatchObject({
       "tool:Read": ON,
@@ -120,6 +142,7 @@ describe("the tools dialog", () => {
     const dwa = screen.rows.find((row) => row.kind === "check" && row.label === "dwa");
     expect(dwa).toMatchObject({ fixed: "always on" });
     expect(labels(screen, "button")).toEqual([
+      "Disabled (35) ›",
       "Add the rule",
       "Save for rev only",
       "Save for rev and next reviewer agents",
@@ -350,8 +373,11 @@ describe("the role settings", () => {
     const { store, log } = fakeStore(roles());
     const { api } = state([]);
     const list = rolesScreen(api, store);
-    expect(labels(list, "button")).toEqual(["explore", "reviewer", "New role…", "Close"]);
-    expect(button(list, "explore").hint).toBe("project · Reads");
+    expect(listed(list)).toEqual([
+      ["PROJECT", "explore", "Reads"],
+      ["PROJECT", "reviewer", "Reviews"],
+    ]);
+    expect(labels(list, "button")).toEqual(["New role…", "Close"]);
     const form = await press(list, "New role");
     expect(() => button(form, "Create").run({ name: " " })).toThrow("Type a name");
     const created = await press(form, "Create", { name: "tester", description: "Tests" });
@@ -559,7 +585,8 @@ describe("the role settings", () => {
     expect(confirm.title).toBe("Delete reviewer?");
     const list = await press(confirm, "Yes, delete it");
     expect(log).toEqual(["remove reviewer"]);
-    expect(labels(list, "button")).toEqual(["explore", "New role…", "Close"]);
+    expect(listed(list)).toEqual([["PROJECT", "explore", "Reads"]]);
+    expect(labels(list, "button")).toEqual(["New role…", "Close"]);
   });
 
   /** The two project roles, a personal one, and a personal `explore` the project's hides. */
@@ -576,7 +603,7 @@ describe("the role settings", () => {
     screen.rows.filter((row): row is Button => row.kind === "button");
   /** Opens the personal `explore` from the list, where it is the second of that name. */
   async function openHidden(api: WizardApi, store: RoleStore): Promise<Screen> {
-    const row = buttons(rolesScreen(api, store)).filter((entry) => entry.label === "explore")[1];
+    const row = items(rolesScreen(api, store)).filter((entry) => entry.label === "explore")[1];
     if (!row) throw new Error("no hidden explore in the list");
     const outcome = await row.run({});
     if (!("to" in outcome)) throw new Error("the list did not open the role");
@@ -586,18 +613,19 @@ describe("the role settings", () => {
   test("the list says where each role is kept and which personal one is hidden", () => {
     const { store } = twoPlaces();
     const list = rolesScreen(state([]).api, store);
-    expect(buttons(list).map((row) => [row.label, row.hint])).toEqual([
-      ["explore", "project · Reads"],
-      ["reviewer", "project · Reviews"],
-      ["mine", "personal · Mine"],
-      ["explore", "personal · hidden by the project's role · My explore"],
-      ["New role…", undefined],
-      ["Close", undefined],
+    expect(listed(list)).toEqual([
+      ["PROJECT", "explore", "Reads"],
+      ["PROJECT", "reviewer", "Reviews"],
+      ["PERSONAL", "mine", "Mine"],
+      ["PERSONAL", "explore", "hidden by the project's role · My explore"],
     ]);
-    // Without a description the place stands alone.
+    expect(buttons(list).map((row) => row.label)).toEqual(["New role…", "Close"]);
+    // The list a role is in says its place; without a description the note says so.
     const bare = fakeStore({ a: {}, b: {} }, { personal: ["b"] });
-    const hints = buttons(rolesScreen(state([]).api, bare.store)).map((row) => row.hint);
-    expect(hints.slice(0, 2)).toEqual(["project", "personal"]);
+    expect(listed(rolesScreen(state([]).api, bare.store))).toEqual([
+      ["PROJECT", "a", "no description"],
+      ["PERSONAL", "b", "no description"],
+    ]);
   });
 
   test("a new role is created in the place chosen on the form", async () => {
@@ -868,5 +896,205 @@ describe("the settings of the workspace", () => {
     expect(text(after).join("\n")).toContain(
       "Failed: Through the terminal: no terminal is attached",
     );
+  });
+});
+
+describe("what the role's sessions used, and what is switched off", () => {
+  const MINUTE = 60_000;
+  const now = 10_000 * MINUTE;
+  const row = (
+    kind: "tool" | "skill",
+    name: string,
+    runs: number,
+    refused = 0,
+  ): RoleUsage["rows"][number] => ({
+    kind,
+    name,
+    runs,
+    lastRun: runs > 0 ? now - 180 * MINUTE : null,
+    refused,
+    lastRefused: refused > 0 ? now - 2 * 1440 * MINUTE : null,
+  });
+  const usage = (role = "reviewer"): RoleUsage => ({
+    role,
+    source: "project",
+    since: Date.UTC(2026, 11, 2),
+    rows: [
+      row("tool", "Bash", 412),
+      row("tool", "Write", 0, 3),
+      row("tool", "mcp__github__list_issues", 5, 1),
+      row("skill", "review-checklist", 2),
+    ],
+  });
+  type Check = Extract<Row, { kind: "check" }>;
+  const check = (screen: Screen, label: string): Check => {
+    const found = screen.rows.find(
+      (entry): entry is Check => entry.kind === "check" && entry.label.trim() === label,
+    );
+    if (!found) throw new Error(`no switch "${label}" on "${screen.title}"`);
+    return found;
+  };
+  const toolsApi = (with_: Partial<ToolsInfo>) => {
+    const fake = fakeApi({ "/tools?target=id-3": () => info(with_) });
+    fake.api.now = () => now;
+    return fake.api;
+  };
+
+  test("the tools dialog: figures on every row, never-used marked, the rest under Disabled", async () => {
+    const screen = await toolsScreen(toolsApi({ usage: usage() }), "id-3");
+    expect(text(screen)).toContain("BUILT-IN TOOLS  from role explore  2 on, 1 never used");
+    expect(text(screen).join("\n")).toContain("Use by reviewer agents, recorded since 2026-12-02.");
+    expect(check(screen, "Bash")).toMatchObject({ hint: "412x · 3 h ago", hintTone: undefined });
+    expect(check(screen, "Read")).toMatchObject({ hint: "never", hintTone: "attention" });
+    // What is off is not listed until its header is opened.
+    expect(labels(screen, "check")).not.toContain("   Write");
+    const header = button(screen, "Disabled (");
+    expect(header.label).toMatch(/^Disabled \(\d+\) ›$/);
+    // Skill is off too, and the role's skills ran through it while it was on.
+    expect(header.hint).toBe("used 2x, 3 h ago · refused 3x, 2 d ago");
+    const open = await press(screen, "Disabled (");
+    expect(button(open, "Disabled (").label).toMatch(/⌄$/);
+    // Off and asked for: the figure is there, and it is no finding that it never ran.
+    expect(check(open, "Write")).toMatchObject({
+      hint: "never · refused 3x, 2 d ago",
+      hintTone: undefined,
+    });
+    // Opening is a redraw that names no values: the switches stay as they were left.
+    expect((await button(screen, "Disabled (").run({})) as { replace: Screen }).toMatchObject({
+      replace: { values: {} },
+    });
+    const closed = await press(open, "Disabled (");
+    expect(labels(closed, "check")).not.toContain("   Write");
+  });
+
+  test("the tools dialog: a row switched while it is open stays where it is, and is sent", async () => {
+    const requests: ToolsSaveRequest[] = [];
+    const fake = fakeApi({
+      "/tools?target=id-3": () => info({ usage: usage() }),
+      "/tools": (body) => {
+        requests.push(body as unknown as ToolsSaveRequest);
+        return { applied: "live", behind: [] };
+      },
+    });
+    const screen = await toolsScreen(fake.api, "id-3");
+    // Bash is switched off and Write, which is not even shown, on.
+    const open = await press(screen, "Disabled (", { "tool:Bash": OFF, "tool:Write": ON });
+    const on = labels(open, "check");
+    expect(on.indexOf("Bash")).toBeLessThan(on.indexOf("   Write"));
+    expect(on).not.toContain("   Bash");
+    const closed = await press(open, "Disabled (");
+    await press(closed, "Save for rev only");
+    expect(requests[0]?.changes).toEqual([
+      { kind: "tool", name: "Bash", on: false },
+      { kind: "tool", name: "Write", on: true },
+    ]);
+  });
+
+  test("the tools dialog: a server sums its tools, and its own switched-off ones collapse", async () => {
+    const view = info().view;
+    const github = view.servers.find((server) => server.name === "github");
+    if (!github?.tools?.[0]) throw new Error("no github tools");
+    github.on = true;
+    github.tools[0].on = false;
+    const screen = await toolsScreen(toolsApi({ view, usage: usage() }), "id-3");
+    const server = check(screen, "github");
+    expect(server.hint).toBe("2 tools · 5x · 3 h ago · refused 1x, 2 d ago ›");
+    if (!server.more) throw new Error("no more on github");
+    const opened = (await server.more({})) as { replace: Screen };
+    expect(check(opened.replace, "list_issues").hint).toBe("5x · 3 h ago · refused 1x, 2 d ago");
+    expect(labels(opened.replace, "check")).not.toContain("      create_issue");
+    expect(labels(opened.replace, "button")).toContain("   Disabled (1) ›");
+    const all = await press(opened.replace, "   Disabled (1)");
+    expect(labels(all, "check")).toContain("      create_issue");
+  });
+
+  test("the tools dialog: no figures for a session without a role, no marks before any count", async () => {
+    const plain = await toolsScreen(toolsApi({}), "id-3");
+    expect(check(plain, "Bash").hint).toBeUndefined();
+    expect(text(plain)).toContain("BUILT-IN TOOLS  from role explore");
+    const fresh = await toolsScreen(
+      toolsApi({ usage: { ...usage(), since: null, rows: [] } }),
+      "id-3",
+    );
+    expect(check(fresh, "Bash")).toMatchObject({ hint: "never", hintTone: undefined });
+    expect(text(fresh).join("\n")).toContain("No use recorded yet for the role reviewer.");
+  });
+
+  const roleApi = (asked: { name: string; source?: string }[] = []) => {
+    const { api } = fakeApi({ "/state": () => ({ main: null, agents: [] }) });
+    api.now = () => now;
+    api.usage = (role) => {
+      asked.push(role);
+      return usage(role.name);
+    };
+    return api;
+  };
+  const files = (): Record<string, RoleFields> => ({
+    explore: { tools: ["Read", "Bash"], skills: ["review-checklist"], mcp: [] },
+    general: { description: "Anything" },
+  });
+
+  test("the role form: its own list is split by what the file says, with the role's figures", async () => {
+    const asked: { name: string; source?: string }[] = [];
+    const { store, saves } = fakeStore(files());
+    const screen = roleScreen(roleApi(asked), store, { name: "explore", source: "project" });
+    expect(asked).toEqual([{ name: "explore", source: "project" }]);
+    expect(text(screen)).toContain("BUILT-IN TOOLS  2 on, 1 never used");
+    expect(check(screen, "Bash").hint).toBe("412x · 3 h ago");
+    expect(check(screen, "Read")).toMatchObject({ hint: "never", hintTone: "attention" });
+    expect(check(screen, "review-checklist").hint).toBe("2x · 3 h ago");
+    const headers = labels(screen, "button").filter((label) => label.startsWith("Disabled"));
+    // The tools, and the one server of the catalogue the role's own empty list leaves out.
+    expect(headers).toHaveLength(2);
+    expect(headers[1]).toBe("Disabled (1) ›");
+    expect(labels(screen, "check")).not.toContain("   Write");
+    const open = await press(screen, "Disabled (");
+    expect(check(open, "Write").hint).toBe("never · refused 3x, 2 d ago");
+    expect(open.values).toMatchObject(screen.values ?? {});
+    // A tool ticked under the header is saved like any other.
+    await press(open, "Save", { "tools:Write": ON });
+    expect(saves[0]?.changes).toEqual({ tools: ["Read", "Bash", "Write"] });
+  });
+
+  test("the role form: a role that inherits its tools has nothing switched off, and no marks", () => {
+    const { store } = fakeStore(files());
+    const screen = roleScreen(roleApi(), store, { name: "general", source: "project" });
+    expect(text(screen)).toContain("BUILT-IN TOOLS");
+    expect(labels(screen, "button").filter((label) => label.startsWith("Disabled"))).toEqual([]);
+    expect(check(screen, "Read")).toMatchObject({ hint: "never", hintTone: undefined });
+    expect(check(screen, "Write").hint).toBe("never · refused 3x, 2 d ago");
+  });
+
+  test("the role form: without figures to read it is the form it was", () => {
+    const { store } = fakeStore(files());
+    const { api } = fakeApi({});
+    const screen = roleScreen(api, store, { name: "explore", source: "project" });
+    expect(check(screen, "Bash").hint).toBeUndefined();
+    expect(text(screen)).toContain("BUILT-IN TOOLS");
+    expect(labels(screen, "button")).toContain("Disabled (35) ›");
+  });
+
+  test("the role list: the project's roles and the personal ones in two lists", () => {
+    const { store } = fakeStore(
+      {
+        explore: { description: "Reads" },
+        mine: { description: "My own" },
+        "personal:explore": {},
+      },
+      { personal: ["mine"], hidden: ["explore"] },
+    );
+    const list = rolesScreen(roleApi(), store);
+    const [lists] = list.rows;
+    if (lists?.kind !== "columns") throw new Error("no lists");
+    expect(
+      lists.columns.map((column) => [column.heading, column.items.map((item) => item.label)]),
+    ).toEqual([
+      ["PROJECT", ["explore"]],
+      ["PERSONAL", ["mine", "explore"]],
+    ]);
+    expect(lists.columns[0]?.items[0]?.note).toBe("Reads");
+    expect(lists.columns[1]?.items[1]?.note).toBe("hidden by the project's role");
+    const opened = lists.columns[1]?.items[0]?.run({}) as { to: Screen };
+    expect(opened.to.title).toBe("Role: mine (personal)");
   });
 });
