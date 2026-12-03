@@ -531,6 +531,15 @@ describe("the role settings", () => {
     });
   });
 
+  test("saving the form keeps the keys it has no field for: profile and lead", async () => {
+    const { store, saves } = fakeStore({
+      browser: { description: "Looks", profile: "chrome", lead: true, tools: ["Read", "Bash"] },
+    });
+    const screen = roleScreen(state([]).api, store, "browser");
+    await press(screen, "Save", { "tools:Read": OFF });
+    expect(saves[0]?.changes).toEqual({ tools: ["Bash"] });
+  });
+
   test("the prompt opens in the editor only when the form is saved", async () => {
     const { store } = fakeStore(roles());
     const screen = roleScreen(state([]).api, store, "reviewer");

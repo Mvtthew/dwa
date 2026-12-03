@@ -4,6 +4,7 @@
 #   [profiles.chrome]
 #   command = "claude"        # the command of your usual profile
 #   args = ["--chrome"]
+#   code_mode = false         # in Code Mode the Claude command switches the browser tools off
 #
 # Without that profile the role is not offered for handing work to. The browser is your own
 # Chrome, with your logins, and the extension has to be installed and connected.

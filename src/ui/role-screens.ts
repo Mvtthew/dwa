@@ -201,12 +201,18 @@ function fieldsFrom(
   return fields;
 }
 
-/** Only what differs from the file; a key the form no longer has is removed. */
+/**
+ * Keys of a role file the form has no field for, so `fieldsFrom` never gives them: the two
+ * longer texts, edited in $EDITOR, and what is only written by hand. A save leaves them as
+ * they are; without this a role would lose its profile, or stop leading, on any save.
+ */
+const NOT_IN_FORM: readonly string[] = ["prompt", "when_to_use", "profile", "lead"];
+
+/** Only what differs from the file; a key of the form that it no longer gives is removed. */
 export function roleChanges(before: RoleFields, after: RoleFields): RoleChanges {
   const changes: Record<string, unknown> = {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    // The two longer texts are edited in $EDITOR, not in this form.
-    if (key === "prompt" || key === "when_to_use") continue;
+    if (NOT_IN_FORM.includes(key)) continue;
     const next = (after as Record<string, unknown>)[key];
     if (!same((before as Record<string, unknown>)[key], next)) changes[key] = next ?? null;
   }
