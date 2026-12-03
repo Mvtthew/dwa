@@ -1507,6 +1507,9 @@ skills = ["review", "house-style"]
     const prompt = (agent: { id: string }) =>
       files.get(`/project/.dwa/run/agents/${agent.id}/prompt.md`) ?? "";
     expect(prompt(coded)).toContain("# Waiting in a script");
+    // And under which name a script finds the workspace's tools.
+    expect(prompt(coded)).toContain('await tools.mcp__dwa__finish_task({ result: "…" })');
+    expect(prompt(plain)).not.toContain("tools.mcp__dwa__");
     expect(prompt(plain)).not.toContain("# Waiting in a script");
 
     // The profiles change places. A conversation is continued as it began: the Claude command

@@ -1,3 +1,4 @@
+import { APP_NAME } from "../../shared/constants.ts";
 import type { ResolvedSession } from "../../shared/roles.ts";
 import { NO_REPORT_ROLES } from "../../shared/selfheal.ts";
 import type { PromptExtras } from "../provider.ts";
@@ -41,14 +42,22 @@ export function sessionPrompt(
 }
 
 /**
- * What a session in the Claude command's Code Mode has to know about waiting. There every tool
- * is called from a script, a script is stopped after ten minutes, and `ask` and `wait_for`
- * wait for as long as it takes: the call is cut off, the script gets no result, and what was
- * waited for arrives as a message all the same. Only such a session is sent this. See
+ * What a session in the Claude command's Code Mode has to know about the workspace's tools.
+ * There every tool is called from a script, and the rest of the prompt names the tools as the
+ * server does ("finish_task"): sessions called them as tools of their own, or without the
+ * server's prefix, were told there is no such tool and searched for it before each first call.
+ * So the name a script uses is given once. A script is stopped after ten minutes, and `ask` and
+ * `wait_for` wait for as long as it takes: the call is cut off, the script gets no result, and
+ * what was waited for arrives as a message all the same. Only such a session is sent this. See
  * docs/spikes.md (S24).
  */
 export function codeModePrompt(): string {
-  return `# Waiting in a script
+  const prefix = `mcp__${APP_NAME}__`;
+  return `# The workspace's tools in a script
+
+The ${APP_NAME} tools named in this prompt and in your task (finish_task, ask, spawn_agent and the others) are functions of a script, each under its name with \`${prefix}\` before it: \`await tools.${prefix}finish_task({ result: "…" })\`. Called outside a script, or without that prefix, they do not exist. Do not search for them first: every one that is named here is there. When you are not sure of a tool's arguments, \`await describeTool("${prefix}ask")\` shows them.
+
+# Waiting in a script
 
 A script of yours is stopped after ten minutes, whatever it is doing. A call that waits (\`ask\`, \`wait_for\`) can take longer, so make it the only call of its script. When it is cut off, nothing is lost. After \`wait_for\`, call it again. After \`ask\`, do not ask again: the question stays open and its answer reaches you as a message, so go on with other work or end your turn.`;
 }
