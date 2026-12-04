@@ -217,6 +217,26 @@ describe("up", () => {
     expect(tmux.commands("new-session")).toHaveLength(1);
   });
 
+  test("only the panes of sessions are shown darker while they are not the active one", async () => {
+    await workspace.up();
+    const agent = await workspace.spawn({ name: "dev" });
+    await workspace.toggleShell();
+    const main = (await workspace.state()).main?.paneId as string;
+    const styled = (option: string) =>
+      tmux
+        .commands("set")
+        .filter((command) => command[1] === "-p" && command[4] === option)
+        .map((command) => [command[3], command[5]]);
+    expect(styled("window-style")).toEqual([
+      [main, "dim=30"],
+      [agent.paneId, "dim=30"],
+    ]);
+    expect(styled("window-active-style")).toEqual([
+      [main, "dim=0"],
+      [agent.paneId, "dim=0"],
+    ]);
+  });
+
   test("uses the chosen profile for main and for agents spawned later", async () => {
     await workspace.up({ profile: "work" });
     const agent = await workspace.spawn({ name: "dev" });

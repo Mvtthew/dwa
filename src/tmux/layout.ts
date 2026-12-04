@@ -147,7 +147,26 @@ export async function createWorkspace(
   await setTitle(run, left, options.left.title);
   await setTitle(run, main, options.main.title);
   await setTitle(run, right, options.right.title);
+  await dimWhenInactive(run, main);
   return { top, left, main, right, feed };
+}
+
+/** How much of its brightness a session's pane loses while another pane has the focus. */
+export const INACTIVE_DIM = 30;
+
+/**
+ * Shows a session's pane darker while it is not the active one, so that the one being typed
+ * into stands out. The style is the pane's own and moves with it between the pool and the
+ * workspace window; the side columns, the feed and the shell have none. `dim=` came with
+ * tmux 3.8: an older one refuses the style, and the pane is then shown as before.
+ */
+export async function dimWhenInactive(run: TmuxRunner, pane: string): Promise<void> {
+  try {
+    await run(["set", "-p", "-t", pane, "window-style", `dim=${INACTIVE_DIM}`]);
+    await run(["set", "-p", "-t", pane, "window-active-style", "dim=0"]);
+  } catch {
+    // No dimming on this tmux.
+  }
 }
 
 export interface WindowInfo {

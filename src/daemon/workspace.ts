@@ -161,6 +161,7 @@ import {
   applyLayout,
   createWorkspace,
   DEFAULT_LAYOUT,
+  dimWhenInactive,
   focusPane,
   hasSession,
   installResizeHook,
@@ -922,6 +923,7 @@ export class Workspace {
         name,
         command: { argv: launch.argv, env: { ...launch.env, ...this.paneEnv(id) }, title: name },
       });
+      await dimWhenInactive(this.deps.run, paneId);
       const row = this.insert(
         {
           id,
