@@ -51,7 +51,15 @@ import {
   USAGE_PERCENT_RANGE,
   usageCrossed,
 } from "../shared/notify.ts";
-import { afterCall, type NudgeState, newTurn, nudgeText } from "../shared/nudge.ts";
+import {
+  afterCall,
+  type NudgeState,
+  newTurn,
+  nudgeText,
+  partsDue,
+  partsText,
+  startsAgent,
+} from "../shared/nudge.ts";
 import { expandPath, projectConfigPath, userConfigPath } from "../shared/paths.ts";
 import type {
   AgentActivity,
@@ -516,6 +524,10 @@ export class Workspace {
   private readonly used = new Map<string, Set<string>>();
   /** What a leading main session has done itself in its current turn, by session id. */
   private readonly nudges = new Map<string, NudgeState>();
+  /** How many agents a main leader had started when it was last reminded of the parts. */
+  private readonly partsTold = new Map<string, number>();
+  /** `[main] max_subleaders` is 0: no session may lead a part. Read with `checkCommands`. */
+  private noSubleaders = false;
   /** Which sessions lead (and so are reminded), found once per start of each; null for the rest. */
   private readonly leading = new Map<string, "leader" | "lead" | null>();
   /** `[main] check_commands`: undefined until read, null when the config has none. */
@@ -658,6 +670,7 @@ export class Workspace {
     this.calls.delete(agentId);
     this.used.delete(agentId);
     this.nudges.delete(agentId);
+    this.partsTold.delete(agentId);
     this.leading.delete(agentId);
     this.awaitingTask.delete(agentId);
     this.unwait(agentId);
@@ -2044,6 +2057,7 @@ export class Workspace {
         .loadConfig()
         .then((config) => {
           this.checkCommands = config.main.check_commands ?? null;
+          this.noSubleaders = config.main.max_subleaders === 0;
         })
         .catch(() => undefined);
     }
@@ -2053,9 +2067,34 @@ export class Workspace {
       this.checkCommands ?? undefined,
     );
     this.nudges.set(row.id, state);
-    if (!kind) return undefined;
+    if (!kind) {
+      const started =
+        leading === "leader" && event === "PostToolUse" && startsAgent(input.tool_name);
+      return started ? this.partsNudge(row.id) : undefined;
+    }
     const roles = listRoles(this.roleContext()).map((role) => role.name);
     return nudgeText(kind, roles, leading === "lead");
+  }
+
+  /**
+   * The reminder of the sessions that lead a part, after the main leader has started an agent:
+   * when it has started many itself in this conversation and none of them leads a part. The
+   * count is the rows it started, so a start that was refused brings nothing.
+   */
+  private partsNudge(mainId: string): string | undefined {
+    if (this.noSubleaders) return undefined;
+    const { store } = this.deps;
+    const started = store.childrenOf(mainId);
+    if (!partsDue(started.length, this.partsTold.get(mainId) ?? 0)) return undefined;
+    const leads = (id: string) => parseJson<ResolvedSession>(store.getLaunch(id))?.lead === true;
+    if (started.some((agent) => leads(agent.id))) return undefined;
+    const ctx = this.roleContext();
+    const roles = listRoles(ctx)
+      .map((role) => role.name)
+      .filter((name) => roleLeads(name, ctx));
+    if (roles.length === 0) return undefined;
+    this.partsTold.set(mainId, started.length);
+    return partsText(started.length, roles);
   }
 
   /**

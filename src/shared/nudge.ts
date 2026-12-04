@@ -1,6 +1,8 @@
 // When a session that leads does a lot itself, it is reminded that it could hand the work
 // over. A reminder is never a refusal: the call has run, and what to do next is the session's
 // judgement. Pure: the daemon keeps one state per leading session and feeds it the tool calls.
+// The main leader is also reminded of the sessions that lead a part, when it has started many
+// agents itself (`partsDue`).
 
 export type NudgeKind = "reads" | "edits" | "checks" | "web";
 
@@ -30,6 +32,33 @@ const EDIT_TOOLS = ["Edit", "Write", "NotebookEdit"];
 const WEB_TOOLS = ["WebSearch", "WebFetch"];
 /** Calls that hand work over; `mcp__<server>__` stands before the name. */
 const DELEGATING = /^mcp__[^_]+(?:_[^_]+)*__(spawn_agent|run_workflow)$/;
+
+/** Whether a call starts an agent; `mcp__<server>__` stands before the name. */
+export function startsAgent(tool: string): boolean {
+  return DELEGATING.exec(tool)?.[1] === "spawn_agent";
+}
+
+/**
+ * After how many agents the main leader has started itself in one conversation it is reminded
+ * of the sessions that lead a part, and after how many more again.
+ */
+export const PARTS_AT = 8;
+
+/**
+ * Whether that reminder is due: `started` is how many agents the session has started so far,
+ * `told` how many it had started when it was last reminded (0 when never).
+ */
+export function partsDue(started: number, told: number): boolean {
+  return started - told >= PARTS_AT;
+}
+
+/**
+ * The reminder of the sessions that lead a part, for a main leader that leads every agent
+ * itself. `leads` are the roles that lead a part here; there is no reminder without one.
+ */
+export function partsText(started: number, leads: readonly string[]): string {
+  return `[dwa] You have started ${started} agents yourself in this conversation, and every result has come into your context. When the next piece of work is separate from what you are on (another job, or a part with files of its own) and needs several agents, give it as a whole to a session that leads a part (role ${leads.join(" or ")}) with spawn_agent: it starts its own agents and hands back one summary. This is a reminder, not a refusal: a job one or two agents can do you hand over yourself.`;
+}
 
 const PACKAGE_SCRIPTS = ["test", "build", "lint", "typecheck", "check"];
 

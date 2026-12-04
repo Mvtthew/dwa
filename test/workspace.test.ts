@@ -1385,6 +1385,50 @@ skills = ["review", "house-style"]
     expect(reads(explore.id, 12).every((context) => context === undefined)).toBe(true);
   });
 
+  test("a main leader that starts many agents itself is reminded of the sessions that lead a part", async () => {
+    roles = { explore: "", lead: "lead = true" };
+    await workspace.up();
+    const spawned = (agentId: string) =>
+      workspace.hook({
+        agentId,
+        event: "PostToolUse",
+        input: { tool_name: "mcp__dwa__spawn_agent", tool_input: {} },
+      }).context;
+    /** Starts an agent of the main session, ends it, and gives what the start's hook answers. */
+    const start = async (role = "explore") => {
+      const agent = await workspace.spawn({ role, task: "Look.", from: "id-1" });
+      const context = spawned("id-1");
+      await workspace.stop(agent.id);
+      return context;
+    };
+    for (let i = 0; i < 7; i++) expect(await start()).toBeUndefined();
+    const eighth = await start();
+    expect(eighth).toContain("started 8 agents yourself");
+    expect(eighth).toContain("(role lead) with spawn_agent");
+    // A start that was refused adds no agent, and the next seven bring nothing.
+    expect(spawned("id-1")).toBeUndefined();
+    for (let i = 0; i < 7; i++) expect(await start()).toBeUndefined();
+    expect(await start()).toContain("started 16 agents yourself");
+    // Once it has split the work, it is not told again.
+    for (let i = 0; i < 7; i++) await start();
+    expect(await start("lead")).toBeUndefined();
+  });
+
+  test("no reminder of the parts without a role that leads, and none for a part", async () => {
+    roles = { explore: "" };
+    await workspace.up();
+    for (let i = 0; i < 9; i++) {
+      const agent = await workspace.spawn({ role: "explore", task: "Look.", from: "id-1" });
+      const answer = workspace.hook({
+        agentId: "id-1",
+        event: "PostToolUse",
+        input: { tool_name: "mcp__dwa__spawn_agent", tool_input: {} },
+      });
+      expect(answer.context).toBeUndefined();
+      await workspace.stop(agent.id);
+    }
+  });
+
   test("a session that leads a part gets the instructions, lists, tools and reminders for it", async () => {
     roles = { explore: 'description = "Reads the code."', lead: "lead = true", runner: "" };
     await workspace.up();

@@ -7,6 +7,10 @@ import {
   type NudgeState,
   newTurn,
   nudgeText,
+  PARTS_AT,
+  partsDue,
+  partsText,
+  startsAgent,
   type ToolCall,
 } from "../src/shared/nudge.ts";
 
@@ -153,5 +157,31 @@ describe("what a reminder says", () => {
       expect(text).toContain("a reminder, not a refusal");
     }
     expect(nudgeText("edits", ["quick"])).toContain("an agent (role quick)");
+  });
+});
+
+describe("the reminder of the sessions that lead a part", () => {
+  test("comes with the eighth agent and with every eighth after the last one", () => {
+    expect(partsDue(PARTS_AT - 1, 0)).toBe(false);
+    expect(partsDue(PARTS_AT, 0)).toBe(true);
+    expect(partsDue(PARTS_AT + 1, PARTS_AT)).toBe(false);
+    expect(partsDue(2 * PARTS_AT, PARTS_AT)).toBe(true);
+    // A daemon that started again has told nothing: the next start brings it.
+    expect(partsDue(13, 0)).toBe(true);
+    expect(partsDue(20, 13)).toBe(false);
+  });
+
+  test("only a call that starts an agent counts", () => {
+    expect(startsAgent("mcp__dwa__spawn_agent")).toBe(true);
+    expect(startsAgent("mcp__dwa__run_workflow")).toBe(false);
+    expect(startsAgent("spawn_agent")).toBe(false);
+    expect(startsAgent("Read")).toBe(false);
+  });
+
+  test("names the roles that lead and never refuses", () => {
+    const text = partsText(8, ["lead"]);
+    expect(text).toContain("started 8 agents yourself");
+    expect(text).toContain("(role lead) with spawn_agent");
+    expect(text).toContain("a reminder, not a refusal");
   });
 });
