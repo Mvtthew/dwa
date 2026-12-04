@@ -1030,7 +1030,7 @@ describe("the top bar", () => {
       "Report",
       "Cost",
       "│",
-      "? 2",
+      "? 1",
       "✉ 1",
       "│",
       "dwa settings",
@@ -1049,8 +1049,8 @@ describe("the top bar", () => {
       workspace: "detach",
     });
     expect(segments.find((segment) => segment.text === " Shell ")?.on).toBe(true);
-    // A question to the user makes the count stand out.
-    expect(segments.find((segment) => segment.text === " ? 2 ")?.tone).toBe("attention");
+    // Only the question to the user is counted: the one between sessions is not the user's.
+    expect(segments.find((segment) => segment.text === " ? 1 ")?.tone).toBe("attention");
     expect(topbarHit(segments, 1)?.action).toEqual({ menu: "Workflows" });
     expect(topbarHit(segments, " Workflows ".length)?.action).toEqual({ menu: "Agents" });
     const settings = segments.find((segment) => segment.text === " dwa settings ");
@@ -1085,10 +1085,10 @@ describe("the top bar", () => {
     await harness.renderOnce();
     const line = harness.captureCharFrame().split("\n")[0] ?? "";
     expect(line).toContain(
-      "Workflows  Agents  Panes  Workspace  │  Shell  Feed  │  Report  Cost  │  ? 2  ✉ 1",
+      "Workflows  Agents  Panes  Workspace  │  Shell  Feed  │  Report  Cost  │  ? 1  ✉ 1",
     );
     expect(line.endsWith(" Detach  Stop ")).toBe(true);
-    for (const label of ["Agents", "Shell", "Feed", "Report", "? 2", "✉ 1", "Detach", "Stop"]) {
+    for (const label of ["Agents", "Shell", "Feed", "Report", "? 1", "✉ 1", "Detach", "Stop"]) {
       await harness.mockMouse.click(line.indexOf(label), 0);
     }
     harness.renderer.destroy();
@@ -1097,7 +1097,7 @@ describe("the top bar", () => {
       [{ toggle: "shell" }, line.indexOf("Shell") - 1],
       [{ toggle: "feed" }, line.indexOf("Feed") - 1],
       [{ popup: "fixes", subject: "report" }, line.indexOf("Report") - 1],
-      [{ popup: "questions" }, line.indexOf("? 2") - 1],
+      [{ popup: "questions" }, line.indexOf("? 1") - 1],
       [{ popup: "messages" }, line.indexOf("✉ 1") - 1],
       [{ workspace: "detach" }, line.indexOf("Detach") - 1],
       [{ workspace: "stop" }, line.indexOf("Stop") - 1],

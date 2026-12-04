@@ -199,35 +199,74 @@ describe("the questions wizard", () => {
       row.kind === "button" ? `[${row.label}]` : row.kind === "input" ? "<input>" : textOf(row),
     );
 
-  test("shows the user's question first, with its suggested answers, and Later answers nothing", async () => {
+  test("shows the user's question alone, with its suggested answers, and Later answers nothing", async () => {
     const open = [question(1, "rev"), question(2, "user", ["yes", "no"])];
     const { api, calls } = fakeApi({ "/state": () => ({ questions: open }) });
     const screen = await questionsScreen(api, undefined, 0);
     expect(labels(screen)).toEqual([
-      "#2  dev asks you  just now  (1 of 2)",
+      "#2  dev asks you  just now",
       "question 2",
       "",
       "[yes]",
       "[no]",
       "<input>",
       "[Send]",
-      "[Next question]",
+      "[Between sessions (1)]",
       "[Later]",
     ]);
     expect(await press(screen, "Later")).toEqual({ close: true });
     expect(calls.map((call) => call.path)).toEqual(["/state"]);
   });
 
+  test("answering the user's question never leads into one between sessions", async () => {
+    let open = [question(1, "rev"), question(2, "user")];
+    const { api } = fakeApi({
+      "/state": () => ({ questions: open }),
+      "/questions/answer": (body) => {
+        open = open.filter((entry) => entry.id !== body.id);
+        return {};
+      },
+    });
+    const screen = await questionsScreen(api, undefined, 0);
+    expect(await press(screen, "Send", { answer: "yes" })).toEqual({ close: true });
+    expect(open.map((entry) => entry.id)).toEqual([1]);
+  });
+
+  test("a question between sessions is opened on purpose and says whose it is", async () => {
+    const open = [question(1, "rev", ["a"])];
+    const { api, calls } = fakeApi({
+      "/state": () => ({ questions: open }),
+      "/questions/answer": () => ({}),
+    });
+    const screen = await questionsScreen(api, undefined, 0);
+    expect(labels(screen)).toEqual([
+      "No open questions for you.",
+      "[Between sessions (1)]",
+      "[Close]",
+    ]);
+    const others = await press(screen, "Between sessions (1)");
+    if (!("home" in others)) throw new Error("no screen");
+    expect(others.home.title).toBe("Questions between sessions");
+    expect(labels(others.home).slice(1, 5)).toEqual([
+      "question 1",
+      "",
+      "Not asked of you. rev answers it, or asks you when the decision is yours; an answer given here is given in its place.",
+      "[a]",
+    ]);
+    await press(others.home, "a");
+    expect(calls).toContainEqual({ path: "/questions/answer", body: { id: 1, answer: "a" } });
+  });
+
   test("Next question moves on without answering, and comes round again", async () => {
-    const open = [question(1, "rev"), question(2, "user")];
+    const open = [question(1, "user"), question(2, "user")];
     const { api, calls } = fakeApi({ "/state": () => ({ questions: open }) });
     const first = await questionsScreen(api, undefined, 0);
     const second = await press(first, "Next question");
     if (!("home" in second)) throw new Error("no screen");
-    expect(textOf(second.home.rows[1] as Row)).toBe("question 1");
+    expect(textOf(second.home.rows[1] as Row)).toBe("question 2");
     const again = await press(second.home, "Next question");
     if (!("home" in again)) throw new Error("no screen");
-    expect(textOf(again.home.rows[1] as Row)).toBe("question 2");
+    expect(textOf(again.home.rows[1] as Row)).toBe("question 1");
     expect(calls.some((call) => call.path === "/questions/answer")).toBe(false);
   });
 

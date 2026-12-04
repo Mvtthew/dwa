@@ -88,13 +88,13 @@ From a shell, without any model call:
 ```sh
 bun run dwa agent send dev "the API changed, re-read docs/api.md"
 bun run dwa ask reviewer "is the migration safe to run?"   # waits and prints the answer
-bun run dwa answer                  # walk through open questions (Ctrl+Q then q opens them in a popup; esc hides it, they stay open)
+bun run dwa answer                  # walk through the questions asked of you (Ctrl+Q then q opens them in a popup; esc hides it, they stay open)
 bun run dwa answer 3                # show question 3 and read the answer
 bun run dwa answer 3 "use postgres" # answer question 3 directly
 bun run dwa inbox                   # messages agents sent to you
 ```
 
-A message reaches an agent even when it is idle: it wakes up and reads it. You can also answer on behalf of an agent that was asked something.
+A message reaches an agent even when it is idle: it wakes up and reads it. A question one agent asked another is not put to you: the agent that was asked answers it, or asks you when the decision is yours. You can still answer in its place, with `dwa answer <id>` or "Between sessions" in the popup.
 
 ### Workflows
 

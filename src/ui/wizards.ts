@@ -84,33 +84,52 @@ export async function messagesScreen(api: WizardApi, now = Date.now()): Promise<
   };
 }
 
-/** The open questions in the order they are shown: those for the user first, then by age. */
-function questionQueue(questions: QuestionInfo[]): QuestionInfo[] {
-  return [...questions].sort(
-    (a, b) => Number(b.to === "user") - Number(a.to === "user") || a.id - b.id,
-  );
+/**
+ * The open questions one view goes through, oldest first: those asked of the user, or (`others`)
+ * those one session asked another. The two are never mixed: a session that was asked brings the
+ * question to the user itself when the decision is the user's, and the user who met both in one
+ * queue answered the same thing twice.
+ */
+function questionQueue(questions: QuestionInfo[], others: boolean): QuestionInfo[] {
+  return questions
+    .filter((question) => (question.to === "user") !== others)
+    .sort((a, b) => a.id - b.id);
 }
 
 /**
  * One open question at a time, with its suggested answers and a field for another one. Nothing
  * here has to be answered: "Later" and esc close the popup and every question stays open, to be
- * shown again the next time it is opened. `past` is the question to move on from.
+ * shown again the next time it is opened. `past` is the question to move on from. The questions
+ * are those asked of the user; what one session asked another is a view of its own (`others`),
+ * opened from here on purpose, where the user answers in that session's place.
  */
 export async function questionsScreen(
   api: WizardApi,
   past?: number,
   now = Date.now(),
+  others = false,
 ): Promise<Screen> {
   const state = await api.call<WorkspaceState>("GET", "/state");
-  const queue = questionQueue(state.questions);
+  const queue = questionQueue(state.questions, others);
+  const between = others ? 0 : state.questions.length - queue.length;
+  const title = others ? "Questions between sessions" : "Questions";
+  const toOthers: Row = {
+    kind: "button",
+    label: `Between sessions (${between})`,
+    hint: "not asked of you: the session that was asked answers, or asks you",
+    run: async () => ({ home: await questionsScreen(api, undefined, Date.now(), true) }),
+  };
   const at = past === undefined ? 0 : queue.findIndex((question) => question.id === past) + 1;
   const question = queue[at % Math.max(queue.length, 1)];
   if (!question) {
-    return { title: "Questions", rows: [{ kind: "note", text: "No open questions." }, close] };
+    if (between === 0) {
+      return { title, rows: [{ kind: "note", text: "No open questions." }, close] };
+    }
+    return { title, rows: [{ kind: "note", text: "No open questions for you." }, toOthers, close] };
   }
   const answer = async (text: string) => {
     await api.call("POST", "/questions/answer", { id: question.id, answer: text });
-    const next = await questionsScreen(api, question.id);
+    const next = await questionsScreen(api, question.id, Date.now(), others);
     // The last one answered: nothing is left to show.
     return next.rows.some((row) => row.kind === "input")
       ? { home: next }
@@ -125,6 +144,14 @@ export async function questionsScreen(
     },
     { kind: "note", text: question.question },
     { kind: "note", text: "" },
+    ...(others
+      ? [
+          {
+            kind: "note",
+            text: `Not asked of you. ${question.to} answers it, or asks you when the decision is yours; an answer given here is given in its place.`,
+          } satisfies Row,
+        ]
+      : []),
     ...question.options.map(
       (option): Row => ({ kind: "button", label: option, run: () => answer(option) }),
     ),
@@ -145,16 +172,17 @@ export async function questionsScreen(
       kind: "button",
       label: "Next question",
       hint: "this one stays open",
-      run: async () => ({ home: await questionsScreen(api, question.id) }),
+      run: async () => ({ home: await questionsScreen(api, question.id, Date.now(), others) }),
     });
   }
+  if (between > 0) rows.push(toOthers);
   rows.push({
     kind: "button",
     label: "Later",
     hint: "nothing is answered; ? in the top bar shows the questions again",
     run: () => ({ close: true }),
   });
-  return { title: "Questions", rows };
+  return { title, rows };
 }
 
 const FEED_TITLES: Record<FeedKind, string> = {
@@ -509,12 +537,19 @@ export async function menuScreen(
     return { close: true as const };
   };
   const rows: Row[] = [];
-  if (state.questions.length > 0) {
+  const asked = state.questions.filter((question) => question.to === "user").length;
+  if (asked > 0) {
     rows.push({
       kind: "button",
-      label: `Answer questions (${state.questions.length} open)`,
+      label: `Answer questions (${asked} open)`,
       tone: "attention",
       run: async () => ({ to: await questionsScreen(api) }),
+    });
+  } else if (state.questions.length > 0) {
+    rows.push({
+      kind: "button",
+      label: `Questions between sessions (${state.questions.length})`,
+      run: async () => ({ to: await questionsScreen(api, undefined, Date.now(), true) }),
     });
   }
   if ((state.fixes ?? 0) > 0) {

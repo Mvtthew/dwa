@@ -7,6 +7,7 @@ import {
   feedSubject,
   filterOf,
   itemLines,
+  itemTone,
   visibleItems,
 } from "../src/ui/feed-model.ts";
 import type { Row } from "../src/ui/wizard.ts";
@@ -78,6 +79,11 @@ describe("the feed model", () => {
     const items = [item(1), item(2, { main: true, agentId: "id-main", agent: "main" })];
     expect(visibleItems(items, { filters, only: null }).map((entry) => entry.id)).toEqual([1]);
     expect(filterOf(item(3, { kind: "question" }))).toBe("message");
+  });
+
+  test("only a question to the user stands out, not one between sessions", () => {
+    expect(itemTone(item(1, { kind: "question" }))).toBe("attention");
+    expect(itemTone(item(2, { kind: "question", refId: "id-main", ref: "main" }))).toBeUndefined();
   });
 
   test("only the selected session: the shown agent in focus, or main", () => {

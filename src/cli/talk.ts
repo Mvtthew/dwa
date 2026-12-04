@@ -42,13 +42,14 @@ function show(question: QuestionInfo): void {
 }
 
 /**
- * The questions to go through, in order: those for the user first (the user may also answer on
- * behalf of an agent), or the one question asked for, if it is still open.
+ * The questions to go through, oldest first: those asked of the user, or the one question asked
+ * for, if it is still open. A question one session asked another is answered by its id only: the
+ * session that was asked brings it to the user itself when the decision is the user's.
  */
 export function answerQueue(questions: QuestionInfo[], only?: number): QuestionInfo[] {
   return questions
-    .filter((question) => only === undefined || question.id === only)
-    .sort((a, b) => Number(b.to === "user") - Number(a.to === "user") || a.id - b.id);
+    .filter((question) => (only === undefined ? question.to === "user" : question.id === only))
+    .sort((a, b) => a.id - b.id);
 }
 
 /**
@@ -59,7 +60,14 @@ async function answerInteractively(projectRoot: string, only?: number): Promise<
   const state = await call<WorkspaceState>(projectRoot, "GET", "/state");
   const questions = answerQueue(state.questions, only);
   if (questions.length === 0) {
-    console.log(only === undefined ? "No open questions." : `Question #${only} is no longer open.`);
+    const between = state.questions.map((question) => `#${question.id}`).join(", ");
+    console.log(
+      only !== undefined
+        ? `Question #${only} is no longer open.`
+        : between === ""
+          ? "No open questions."
+          : `No open questions for you. Between sessions: ${between} (answer one in its place with its number).`,
+    );
     await Bun.sleep(1200);
     return 0;
   }

@@ -860,8 +860,9 @@ export function topbarModel(state: WorkspaceState | null, width: number): Topbar
     tone: spend?.passed ? "attention" : undefined,
     action: { popup: "limits" },
   });
-  const questions = state?.questions.filter((question) => question.to === "user").length ?? 0;
-  const waiting = state?.questions.length ?? 0;
+  // Those asked of the user only: what one session asked another is that session's to answer,
+  // and it asks the user itself when the decision is the user's.
+  const waiting = state?.questions.filter((question) => question.to === "user").length ?? 0;
   const messages = state?.inbox.length ?? 0;
   const fixes = state?.fixes ?? 0;
   if (waiting > 0 || messages > 0 || fixes > 0) separator();
@@ -872,7 +873,7 @@ export function topbarModel(state: WorkspaceState | null, width: number): Topbar
   if (waiting > 0) {
     parts.push({
       text: ` ? ${waiting} `,
-      tone: questions > 0 ? "attention" : undefined,
+      tone: "attention",
       action: { popup: "questions" },
     });
   }

@@ -75,7 +75,8 @@ const GLYPHS: Record<FeedKind, string> = {
 
 export function itemTone(item: FeedItem): Tone | undefined {
   if (item.kind === "finish") return "good";
-  if (item.kind === "question") return "attention";
+  // A question to the user only: one between sessions is not the user's to answer.
+  if (item.kind === "question") return item.refId === null ? "attention" : undefined;
   if (item.kind === "step" && item.data?.state === "failed") return "bad";
   if (item.kind === "step" && item.data?.state === "done") return "good";
   return undefined;
