@@ -1,6 +1,6 @@
 {
   "name": "dwa",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "description": "Terminal workspace for running and coordinating multiple Claude Code agent sessions in tmux",
   "license": "MIT",
   "type": "module",
